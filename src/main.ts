@@ -20,14 +20,14 @@ import {
 import { differs, knockMove, LENGTH, movesFor, peekPose, peeks, PEEK_WAIT, stillPeeks, swing, type Move } from "./moves";
 import { LINGER, Pet } from "./pet";
 import { cornered, HOLD_FOR, PHRASE_FOR, CALM_AFTER, Poke } from "./poke";
-import { SAMPLE, Still, stillWanted, type Row } from "./sessions";
+import { bears, newest, SAMPLE, Still, stillWanted, Visit, type Row } from "./sessions";
 import { DEFAULTS, type Settings } from "./settings";
 import {
   entered, fromDesktop, inside, Lookout, loudness, monitorAt, neighbour, onDesktop, onlyAside, pixels, sameMonitor,
   screenOf, toDesktop, type Monitor,
 } from "./surroundings";
 
-type View = { agent: "claude" | "agy"; mood: Mood; stage: Stage; text: string; question: boolean; session: string | null; alert: number };
+type View = { agent: "claude" | "agy"; mood: Mood; stage: Stage; text: string; question: boolean; session: string | null; alert: number; cause: number };
 type Payload = { view: View; visible: boolean; helpers?: number; quiet?: boolean; muted?: boolean; hint?: string | null; worked?: Worked | null; summary?: string | null; returns?: number };
 
 const element = (id: string) => document.getElementById(id)!;
@@ -41,12 +41,11 @@ const shot = element("shot"); // carries the one-time movements
 const train = new Train(element("helpers"), element("more"));
 const CHUTE = 0.9; // height of the parachute above its head, as a share of its size
 const FOLD = 200; // how long the parachute fades out, as in style.css
-const CARD_LEAVE = 300; // ms the pointer may be off both before the card closes
 const CARD_REFRESH = 1000;
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
 let current: Payload = {
-  view: { agent: "claude", mood: "sleep", stage: "calm", text: "", question: false, session: null, alert: 0 },
+  view: { agent: "claude", mood: "sleep", stage: "calm", text: "", question: false, session: null, alert: 0, cause: 0 },
   visible: true,
 };
 let settings: Settings = DEFAULTS;
@@ -111,15 +110,15 @@ let wanted = "";
 let audio: AudioContext | undefined;
 const card = new Card(pick, ring, draw);
 const still = new Still(openCard);
+const visit = new Visit(closeCard);
 const homes = new Homes(({ home, screen }) => invoke("set_home", { home, screen }));
 // Set while the card is open: asks again what it shows.
 let listing: (() => Promise<void>) | undefined;
 // Set while the card is open because the summary was clicked: the creature stands still then, wherever
-// it is. The alert that had it away from home, or -1 if none had.
+// it is. The newest cause of an alert there was by then; until the app has told, none is too new.
 let summoned: number | undefined;
 let pressedSummary = false; // the last press was on the summary
 let listTimer: number | undefined;
-let leaveTimer: number | undefined;
 
 const mascot = () => (current.view.agent === "agy" ? "agy" : settings.mascot);
 const gait = () => (floats(mascot()) ? "float" : "walk");
@@ -311,13 +310,10 @@ function abandon() {
 const scaled = (x: number, y: number, width: number, height: number) =>
   pixels(x, y, width, height, devicePixelRatio);
 
-/** Above the creature, inside the work area. Gives its rectangle, if it is up. */
+/** Above the creature. Gives its rectangle, if it is up. */
 function placeCard() {
   if (card.element.hidden) return null;
-  const { offsetWidth: width, offsetHeight: height } = card.element;
-  const x = Math.min(Math.max(pose.x - width / 2, screen.left + 8), screen.right - width - 8);
-  const y = Math.max(pose.y - pose.size * (1 - feet) - height, screen.top + 8);
-  card.element.style.transform = `translate(${x}px, ${y}px)`;
+  const { x, y, width, height } = card.place({ x: pose.x, y: pose.y - pose.size * (1 - feet) }, screen);
   return scaled(x, y, width, height);
 }
 
@@ -790,11 +786,11 @@ function halt() {
   target = { ...pose, tilt: 0 };
 }
 
-/** Whether the card belongs on screen at all. Away from home only the summary opens it, and any other
- *  alert closes it. */
+/** Whether the card belongs on screen at all. Away from home only the summary opens it, and an alert
+ *  that comes later closes it. */
 function cardFits() {
   const { view, visible } = current;
-  return visible && (!away(view.stage) || summoned === view.alert) && !hint();
+  return visible && bears(away(view.stage), view.cause, summoned) && !hint();
 }
 
 /** The summary was read, or the card says the same. */
@@ -809,8 +805,7 @@ function summon() {
   if (listing || !current.visible || hint() || holding !== undefined || airborne()) return;
   endPeek();
   stopShot();
-  const { view } = current;
-  summoned = away(view.stage) ? view.alert : -1;
+  summoned = Infinity;
   // It must not walk away from under the hand.
   halt();
   if (frame !== undefined) cancelAnimationFrame(frame);
@@ -837,20 +832,22 @@ function list() {
     () => (isTauri() ? invoke<Row[]>("sessions") : Promise.resolve(SAMPLE)),
     (rows) => {
       if (listing !== ask) return; // for a card closed since
-      if (!stillWanted(!card.element.hidden, leaveTimer !== undefined)) return;
+      if (summoned === Infinity) summoned = newest(rows, current.view.cause);
+      if (!stillWanted(!card.element.hidden, visit.leaving)) return;
       card.show(rows);
       told();
       draw();
     },
   );
   listing = ask;
+  visit.opened();
   listTimer = window.setInterval(() => void ask().catch(console.error), CARD_REFRESH);
   void ask().catch(console.error);
   draw();
 }
 
 function closeCard() {
-  keepCard();
+  visit.closed();
   if (!listing) return;
   listing = undefined;
   clearInterval(listTimer);
@@ -863,15 +860,14 @@ function closeCard() {
   scheduleStroll();
 }
 
-/** The pointer is on the creature or the card. */
-function keepCard() {
-  clearTimeout(leaveTimer);
-  leaveTimer = undefined;
+/** The pointer is on the creature or the card. While it holds the creature it may be anywhere. */
+function keepCard(event: PointerEvent) {
+  if (holding === undefined) visit.here(event.timeStamp);
 }
 
 /** The pointer has left one of them. */
-function leaveCard() {
-  if (listing) leaveTimer ??= window.setTimeout(closeCard, CARD_LEAVE);
+function leaveCard({ timeStamp }: { timeStamp: number }) {
+  visit.left(timeStamp, listing !== undefined);
 }
 
 /** A row was clicked. */
@@ -893,6 +889,7 @@ function sessionCard() {
   creature.addEventListener("pointerleave", () => still.leave());
   creature.addEventListener("pointerdown", (event) => {
     still.spent(event.clientX, event.clientY);
+    visit.here(event.timeStamp);
     closeCard();
   });
   // A click on a row leaves the hand where it is.
@@ -1237,7 +1234,7 @@ function show(payload: Payload) {
 function devKeys() {
   const view = (mood: Mood, stage: Stage, text = "", question = false): View => {
     const alert = current.view.alert + (stage === "calm" || stage === "bubble" ? 1 : 0);
-    return { ...current.view, mood, stage, text, question, session: "dev", alert };
+    return { ...current.view, mood, stage, text, question, session: "dev", alert, cause: alert };
   };
   const keys: Record<string, () => Payload> = {
     "1": () => ({ ...current, view: view("sleep", "calm") }),
@@ -1309,7 +1306,7 @@ async function start() {
     // The cursor left the creature and the card; the window no longer hears of it.
     await listen("left", () => {
       still.leave();
-      leaveCard();
+      leaveCard({ timeStamp: performance.now() });
     });
     await listen<Payload>("view", (event) => {
       queue = queue.then(() => show(event.payload)).catch(console.error);

@@ -220,6 +220,7 @@ fn demo_view(age: Duration, alert: u64) -> Option<View> {
         question: false,
         session: Some(DEMO_SESSION.into()),
         alert,
+        cause: alert,
     })
 }
 
@@ -229,6 +230,8 @@ pub struct Row {
     #[serde(flatten)]
     pub listed: Listed,
     pub window: bool,
+    /// Compared with that of the view, it tells which alerts were there before.
+    pub cause: u64,
 }
 
 /// The desktop as the engine sees it. These calls must return at once.
@@ -1092,7 +1095,8 @@ impl<D: Desktop> Engine<D> {
         let rows = self.state.list(now).into_iter().map(|listed| {
             let window = self.terminals.get(&listed.session).and_then(|t| t.window);
             let window = window.is_some_and(|window| self.desktop.alive(window));
-            Row { listed, window }
+            let cause = self.state.cause(&listed.session);
+            Row { listed, window, cause }
         });
         rows.collect()
     }
@@ -2127,7 +2131,7 @@ mod tests {
     };
 
     fn view(stage: Stage) -> View {
-        View { agent: Agent::Claude, mood: Mood::Wait, stage, text: String::new(), question: false, session: Some("a".into()), alert: 1 }
+        View { agent: Agent::Claude, mood: Mood::Wait, stage, text: String::new(), question: false, session: Some("a".into()), alert: 1, cause: 1 }
     }
 
     /// What the video does when this is shown next.
@@ -5250,7 +5254,7 @@ mod tests {
         assert_eq!(windows, [("a", true), ("b", false), ("c", false)]);
         let told = serde_json::to_value(&rows[0]).unwrap();
         let expected = serde_json::json!(
-            { "session": "a", "project": "p", "status": "approval", "seconds": 2, "bell": "all", "window": true }
+            { "session": "a", "project": "p", "status": "approval", "seconds": 2, "bell": "all", "window": true, "cause": 1 }
         );
         assert_eq!(told, expected);
     }

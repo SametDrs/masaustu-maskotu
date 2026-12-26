@@ -251,11 +251,14 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
 - Sıra: cevap bekleyenler, görülmemiş biten ya da hata verenler, çalışanlar, kalanlar. Oturum yoksa "Açık oturum yok" yazar.
 - Satıra tıklayınca o oturumun penceresi öne gelir ve uyarısı görülmüş sayılır. Penceresi bulunamayan satır tıklanamaz.
 - Yalnızca sakinken ve balon varken açılır; sürüklerken, dövülürken, sevilirken, inerken ve maskot ortadayken açılmaz. Fare karttan ve maskottan ayrılınca kapanır. Kart açıkken maskot gezinmez.
+- Kart açıkken hiçbir satır ekranda yer değiştirmez, zil farenin altından kaçmaz (0.6.0):
+  - Genişliği sabittir. Yeni oturum en üste eklenir, kart yukarı doğru büyür. Yukarıda yer kalmayınca ya da 8 satırı geçince liste kayar; yeni satır görünmek için yukarı kaydırılır.
+  - Biten oturumun satırı kart kapanana kadar yerinde soluk durur, "kapandı" yazar, zili yoktur ve tıklanamaz.
+  - Kart yeniden açılınca sıra tazelenir, kapanan oturumlar kalkar.
 - Kart yalnızca açıkken bilgi ister; hiçbir şey diske yazılmaz.
 - Zil (0.6.0): her satırın sonunda durur, tıkladıkça sırayla değişir: hepsi → yalnızca balon → sessiz → hepsi. Pencereyi açmaz, kartı kapatmaz.
   - Yalnızca balon: o oturumun uyarısı balonda kalır. Maskot ortaya yürümez, ses çıkmaz, video durmaz, sinirlenmez.
   - Sessiz: uyarı çıkmaz, `+1` sayısına girmez, durumu yine izlenir. Cevap bekliyorsa kartta yine cevap bekleyenlerle en üsttedir; satırı kırmızı zeminlidir, zilinin üstü çizilidir.
-  - Kart açıkken satırların sırası değişmez, zil fareyle altından kaçmaz. Yeni oturum en alta eklenir. Kart yeniden açılınca sıra tazelenir.
   - Yalnızca o oturumu etkiler. Zili açık oturumların uyarısı, daha yeni ya da kısa bir iş olsa da, yalnızca balondakinden önce gösterilir.
   - Uyarı sürerken değişirse hemen geçerli olur; maskotun o oturum için durdurduğu video devam eder. Yeniden "hepsi" olunca görülmemiş uyarı balondan başlar, görülmüş olan geri gelmez.
   - Seçim yalnızca bellektedir, oturum bitince ya da süreci kapanınca silinir. 30 dakika sessizlikten sonra unutulan agy oturumu yeniden olay gönderirse seçimi geri gelir. Süreci kapanan sessiz oturumun bitişi ayrıca haber verilmez.
@@ -269,7 +272,7 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
 - Özet ayrı bir uyarı değildir: ekrandaki uyarının balonundaki yazının yerine geçer. Aşamalar, ses, video durdurma ve devam ettirme, kilit ve tam ekran davranışı hiç değişmez. Kendi sesi yoktur.
 - 15 saniye görünür, sonra uyarının kendi yazısı döner. Haberi geçen oturum özetten düşer; ikiden az haber kalınca ya da yeni bir uyarı gelince özet hemen biter.
 - Aynı haberler bir kez özetlenir. En az 2 saniye göründüyse, tıklandıysa ya da kart açıldıysa söylenmiş sayılır. Araya yeni bir haber girerse sonraki dönüşte hepsi yeniden özetlenir.
-- Tıklayınca oturum kartı açılır; maskot ortadaysa kart kapanana kadar orada durur. Pencere öne gelmez, hiçbir oturum görülmüş sayılmaz. `Ctrl+Alt+Y` özete değil, alttaki uyarıya uyar.
+- Tıklayınca oturum kartı açılır; maskot ortadaysa kart kapanana kadar orada durur. Zil değişince ya da kart açılırken zaten var olan bir uyarı öne geçince veya ilerleyince kart açık kalır; sonradan gelen yeni bir uyarı maskotu ortaya çağırırsa kapanır. Fare o sırada maskottan ayrılmışsa kart kendiliğinden kapanır, maskot yoluna devam eder. Pencere öne gelmez, hiçbir oturum görülmüş sayılmaz. `Ctrl+Alt+Y` özete değil, alttaki uyarıya uyar.
 - Sessiz oturumlar özete girmez, yalnızca balonda olanlar girer.
 - Susturulmuşken özet çıkmaz; çıkmışken susturulur ya da kilitlenirse biter. Susturma sırasındaki dönüş sonradan özetlenmez. Mikrofon kullanılırken yalnızca yazı olduğu için çıkar.
 - Deneme ve tanışma balonu uyarı varken olmadığından özetle çakışmaz. Kart açıksa özet yerine kart kalır. Maskot elde ya da havadayken yalnızca yazı değişir.

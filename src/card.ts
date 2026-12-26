@@ -1,5 +1,6 @@
 import "./card.css";
-import { ago, bellLabel, label, Press, steady, unheard, type Bell, type Row } from "./sessions";
+import type { Screen, Spot } from "./motion";
+import { ago, bellLabel, FOOT, label, moor, Press, steady, unheard, type Bell, type Row, type Shown } from "./sessions";
 
 const picture = (lines: string) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${lines}"/></svg>`;
 const BELL = "M12 3a6 6 0 0 0-6 6v4l-2 4h16l-2-4V9a6 6 0 0 0-6-6zM10 20.5h4";
@@ -30,7 +31,8 @@ export class Card {
   readonly element = document.createElement("div");
   private list = document.createElement("div");
   private drawn = "";
-  private order: string[] = []; // of the sessions, for as long as the card is open
+  private shown: Shown[] = []; // for as long as the card is open, and so are these
+  private moored: (ReturnType<typeof moor> & { on: string }) | undefined;
   private press = new Press<Row[]>((rows) => this.draw(rows));
 
   /** `rung`: the bell of a session was clicked. `late`: the card changed by itself, so its place may
@@ -59,44 +61,68 @@ export class Card {
     this.press.show(rows);
   }
 
+  /** Puts it above the creature, whose top is at `y`, and gives the rectangle it covers. The list
+   *  stays where it was first put, whatever the creature does; the foot reaches down to it. */
+  place(creature: Spot, screen: Screen) {
+    const { element, list } = this;
+    const on = JSON.stringify(screen);
+    if (this.moored?.on !== on) {
+      list.style.removeProperty("--room");
+      this.moored = { ...moor(creature, { width: element.offsetWidth, height: list.offsetHeight }, screen), on };
+      list.style.setProperty("--room", `${this.moored.room}px`);
+    }
+    const { x, bottom } = this.moored;
+    const height = list.offsetHeight;
+    const foot = Math.max(FOOT, creature.y - bottom);
+    element.style.paddingBottom = `${foot}px`;
+    element.style.transform = `translate(${x}px, ${bottom - height}px)`;
+    return { x, y: bottom - height, width: element.offsetWidth, height: height + foot };
+  }
+
   private draw(listed: Row[]) {
-    const rows = steady(listed, this.order);
-    this.order = rows.map((row) => row.session);
+    const first = !this.shown.length;
+    const rows = this.shown = steady(listed, this.shown);
     const texts = rows.map((row) => ({ ...row, seconds: row.seconds === null ? "" : ago(row.seconds) }));
     // Rebuilt only for a change: a hovered row must not blink every second.
     const next = JSON.stringify(texts);
     if (next === this.drawn) return;
     this.drawn = next;
     if (!texts.length) return this.list.replaceChildren(cell("empty", "Açık oturum yok"));
-    const { scrollTop } = this.list;
-    this.list.replaceChildren(...texts.map((row) => {
+    // What lies below the view stays there, as new rows come on top.
+    const { list } = this;
+    const below = list.scrollHeight - list.clientHeight - list.scrollTop;
+    list.replaceChildren(...texts.map((row) => {
       const line = document.createElement("div");
-      line.className = unheard(row) ? "row unheard" : "row";
+      line.className = row.gone ? "row gone" : unheard(row) ? "row unheard" : "row";
       let session: HTMLElement;
       if (row.window) {
         session = button("session", () => this.picked(row.session));
       } else {
         session = cell("session", "");
-        session.title = "Penceresi bulunamadı";
+        if (!row.gone) session.title = "Penceresi bulunamadı";
       }
       const dot = cell(`dot ${row.status}`, "");
       session.append(dot, cell("project", row.project), cell("status", label(row)), cell("time", row.seconds));
+      line.append(session);
+      if (row.gone) return line;
       // Beside the session and not in it, so a click is only for one of them.
       const bell = button(`bell ${row.bell}`, () => this.rung(row.session));
       bell.innerHTML = PICTURES[row.bell];
       bell.title = bellLabel(row);
       bell.ariaLabel = `${row.project}: ${bellLabel(row)}`;
-      line.append(session, bell);
+      line.append(bell);
       return line;
     }));
-    this.list.scrollTop = scrollTop;
+    list.scrollTop = first ? 0 : list.scrollHeight - list.clientHeight - below;
   }
 
   hide() {
     this.element.hidden = true;
     this.press.forget();
     this.drawn = "";
-    this.order = [];
+    this.shown = [];
+    this.moored = undefined;
+    this.list.style.removeProperty("--room");
     this.list.replaceChildren();
   }
 }

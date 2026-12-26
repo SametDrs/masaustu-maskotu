@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { ago, bellLabel, label, Press, SAMPLE, steady, Still, stillWanted, unheard, type Bell, type Status } from "./sessions";
+import {
+  ago, bears, bellLabel, label, LEAVE, moor, newest, Press, SAMPLE, steady, Still, stillWanted, unheard, Visit,
+  type Bell, type Status,
+} from "./sessions";
 
 test("time_is_told_in_minutes_and_hours", () => {
   const cases: [number, string][] = [
@@ -49,13 +52,49 @@ test("an_answer_opens_no_card_once_the_pointer_has_left", () => {
   expect(stillWanted(true, true)).toBe(true);
 });
 
-test("the_order_holds_and_new_sessions_come_last", () => {
-  const [a, b, c, d] = SAMPLE;
-  const order = (rows: typeof SAMPLE, before: string[]) => steady(rows, before).map((row) => row.session);
+test("the_order_holds_and_new_sessions_come_on_top", () => {
+  const [a, b, c, d, e] = SAMPLE;
+  const order = (rows: typeof SAMPLE, before: typeof SAMPLE) => steady(rows, before).map((row) => row.session);
   expect(order([b, a, c], [])).toEqual(["b", "a", "c"]);
-  expect(order([d, c, b, a], ["a", "b", "c"])).toEqual(["a", "b", "c", "d"]);
-  expect(order([c, a], ["a", "b", "c"])).toEqual(["a", "c"]);
-  expect(steady([{ ...b, bell: "silent" }, a], ["a", "b"])[1].bell).toBe("silent"); // as it is now
+  expect(order([e, d, c, b, a], [a, b, c])).toEqual(["e", "d", "a", "b", "c"]);
+  expect(order([c, a], [a, b, c])).toEqual(["a", "b", "c"]);
+  expect(steady([{ ...b, bell: "silent" }, a], [a, b])[1].bell).toBe("silent"); // as it is now
+});
+
+test("an_ended_session_is_marked_until_it_is_back", () => {
+  const [a, b] = SAMPLE;
+  const ended = steady([b], [a, b]);
+  expect(ended).toEqual([{ ...a, status: "idle", seconds: null, window: false, gone: true }, b]);
+  expect([label(ended[0]), unheard(ended[0])]).toEqual(["kapandı", false]);
+  expect(steady([b], ended)).toEqual(ended);
+  expect(steady([a, b], ended)).toEqual([a, b]);
+});
+
+test("a_summoned_card_stays_for_every_alert_that_was_there", () => {
+  const rows = [4, 9, 7].map((cause) => ({ ...SAMPLE[0], cause }));
+  const known = newest(rows, 4);
+  expect(known).toBe(9);
+  // Told anew or put on screen by a bell, all of them away from home.
+  for (const cause of [4, 7, 9]) expect(bears(true, cause, known)).toBe(true);
+  expect(bears(true, 10, known)).toBe(false); // it came later
+  expect(bears(false, 10, known)).toBe(true); // only a balloon
+  // The app has not told yet; and if it knows of nothing, there is still the one on screen.
+  expect(bears(true, 10, Infinity)).toBe(true);
+  expect(newest([], 4)).toBe(4);
+});
+
+test("a_card_that_nobody_summoned_stays_only_at_home", () => {
+  expect([bears(false, 1, undefined), bears(true, 1, undefined)]).toEqual([true, false]);
+});
+
+test("the_card_is_moored_above_the_creature_inside_the_work_area", () => {
+  const screen = { height: 1080, left: 0, top: 20, right: 1920, bottom: 1032 };
+  const size = { width: 380, height: 68 };
+  expect(moor({ x: 900, y: 900.5 }, size, screen)).toEqual({ x: 710, bottom: 888.5, room: 860 });
+  expect(moor({ x: 50, y: 900 }, size, screen).x).toBe(8);
+  expect(moor({ x: 1900, y: 900 }, size, screen).x).toBe(1532);
+  // No room above: it covers the creature, and can only scroll.
+  expect(moor({ x: 900, y: 60 }, size, screen)).toEqual({ x: 710, bottom: 96, room: 68 });
 });
 
 test("nothing_is_replaced_during_a_press", () => {
@@ -148,4 +187,63 @@ test("after_a_press_the_hand_has_to_move_first", () => {
   hand.move(20, 10);
   vi.advanceTimersByTime(500);
   expect(rested).toHaveBeenCalledTimes(1);
+});
+
+/** `over` stands for closing the card, which stops the wait. */
+const visiting = () => {
+  const over = vi.fn(() => visit.closed());
+  const visit = new Visit(over);
+  return { over, visit };
+};
+
+test("a_card_opened_after_the_pointer_has_left_closes_by_itself", () => {
+  const { over, visit } = visiting();
+  visit.here(100); // the press
+  visit.left(200, false); // the creature walked away
+  visit.opened(); // and then the click
+  expect(visit.leaving).toBe(true);
+  vi.advanceTimersByTime(LEAVE - 1);
+  expect(over).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(over).toHaveBeenCalledTimes(1);
+  expect(visit.leaving).toBe(false);
+  // The next one does so too, as long as nobody is back.
+  visit.opened();
+  vi.advanceTimersByTime(LEAVE);
+  expect(over).toHaveBeenCalledTimes(2);
+});
+
+test("a_move_from_before_the_pointer_left_does_not_hold_the_card", () => {
+  const { over, visit } = visiting();
+  visit.here(100);
+  visit.left(200, false);
+  visit.here(199);
+  visit.opened();
+  visit.here(199);
+  vi.advanceTimersByTime(LEAVE);
+  expect(over).toHaveBeenCalledTimes(1);
+});
+
+test("a_card_stays_while_the_pointer_rests_and_on_the_way_from_the_creature_to_it", () => {
+  const { over, visit } = visiting();
+  visit.here(100);
+  visit.opened();
+  vi.advanceTimersByTime(60_000);
+  // Leaving one and entering the other are the same move.
+  visit.left(200, true);
+  visit.here(200);
+  vi.advanceTimersByTime(60_000);
+  expect(over).not.toHaveBeenCalled();
+  visit.left(300, true);
+  vi.advanceTimersByTime(LEAVE - 1);
+  visit.left(300 + LEAVE - 1, true); // told twice, the first time counts
+  vi.advanceTimersByTime(1);
+  expect(over).toHaveBeenCalledTimes(1);
+});
+
+test("nobody_there_since_the_start_holds_no_card", () => {
+  const { over, visit } = visiting();
+  visit.opened();
+  vi.advanceTimersByTime(LEAVE);
+  expect(over).toHaveBeenCalledTimes(1);
 });

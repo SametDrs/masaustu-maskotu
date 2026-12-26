@@ -120,6 +120,8 @@ pub struct View {
     pub session: Option<String>,
     /// Tells one alert from another, so the page knocks once for each. Zero when calm.
     pub alert: u64,
+    /// Number of the event behind the alert: the same when it is only told anew. Zero when calm.
+    pub cause: u64,
 }
 
 /// What a session is doing, as the card tells it.
@@ -206,6 +208,8 @@ struct Session {
     from: Instant,
     /// Number of the current alert.
     alert: u64,
+    /// The number that alert had before it was told anew, if it was.
+    cause: u64,
     /// Number of the alert that began the current phase.
     news: u64,
     /// Number of the alert that began the current wait for an answer, or the last such.
@@ -293,13 +297,16 @@ impl Session {
         self.linger = Linger::NotYet;
         self.from = now;
         self.alert = alert;
+        self.cause = alert;
         self.seen = false;
     }
 
     /// The alert starts over as a new one. If it has lingered it does not do so again.
     fn retell(&mut self, now: Instant, alert: u64) {
         let lingered = matches!(self.linger, Linger::On | Linger::Over);
+        let cause = self.cause;
         self.alert_anew(now, alert);
+        self.cause = cause;
         if lingered {
             self.linger = Linger::Over;
         }
@@ -396,6 +403,7 @@ impl State {
             linger: Linger::NotYet,
             from: now,
             alert,
+            cause: alert,
             news: alert,
             wait: 0,
             waited: now,
@@ -675,6 +683,11 @@ impl State {
         self.sessions.get(session).is_some_and(Session::alerting)
     }
 
+    /// The `cause` of the session's alert, seen or not. An alert that comes later has a higher one.
+    pub fn cause(&self, session: &str) -> u64 {
+        self.sessions.get(session).map_or(0, |s| s.cause)
+    }
+
     /// Whether no session has an alert that is unseen, or about to be raised by `settle`, nor a bell
     /// that a restart of the app would forget.
     pub fn quiet(&self) -> bool {
@@ -779,6 +792,7 @@ impl State {
                 question: false,
                 session: None,
                 alert: 0,
+                cause: 0,
             };
         };
         let age_at = self.frozen.map_or(now, |from| from.min(now));
@@ -830,8 +844,8 @@ impl State {
                 text.push_str(&format!(" (+{others})"));
             }
         }
-        let alert = if stage == Stage::Calm { 0 } else { s.alert };
-        View { agent: s.agent, mood, stage, text, question, session: Some(id.clone()), alert }
+        let (alert, cause) = if stage == Stage::Calm { (0, 0) } else { (s.alert, s.cause) };
+        View { agent: s.agent, mood, stage, text, question, session: Some(id.clone()), alert, cause }
     }
 }
 
@@ -2415,6 +2429,32 @@ mod tests {
         };
         assert_eq!((rows.len(), &rows[0]), (3, &expected));
         assert!(rows[1..].iter().all(|row| row.bell == Bell::All));
+    }
+
+    #[test]
+    fn an_alert_told_anew_keeps_its_cause() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(event("a", waiting("Bash", json!(1))), t);
+        s.apply(event("b", waiting("Bash", json!(1))), t + secs(1));
+        let first = s.view(t + secs(20));
+        assert_eq!((first.session.as_deref(), first.cause), (Some("a"), s.cause("a")));
+        let newest = s.cause("a").max(s.cause("b"));
+        // The bell all the way round, and the end of a mute.
+        s.bell("a", t + secs(20));
+        assert_eq!(s.view(t + secs(20)).cause, s.cause("b"));
+        s.bell("a", t + secs(20));
+        s.bell("a", t + secs(20));
+        s.restart_alerts(t + secs(21));
+        s.seen("b");
+        let again = s.view(t + secs(21));
+        assert!(again.alert > newest && again.cause == first.cause);
+        // Another prompt of the same wait is an alert of its own.
+        s.seen("a");
+        assert_eq!((s.view(t + secs(21)).cause, s.cause("a")), (0, first.cause));
+        s.apply(event("a", waiting("Bash", json!(2))), t + secs(22));
+        assert!(s.view(t + secs(22)).cause > newest);
+        assert_eq!(s.cause("nobody"), 0);
     }
 
     #[test]

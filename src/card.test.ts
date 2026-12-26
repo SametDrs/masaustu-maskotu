@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { Card } from "./card";
+import type { Screen } from "./motion";
 import type { Row } from "./sessions";
 
 /** As much of an element as the card needs. A click goes up through its parents, as on a page. */
@@ -9,8 +10,13 @@ class Fake {
   title = "";
   ariaLabel = "";
   innerHTML = "";
-  scrollTop = 0;
   hidden = false;
+  style: Record<string, unknown> = {
+    setProperty: (_: string, value: string) => (this.room = parseFloat(value)),
+    removeProperty: () => (this.room = Infinity),
+  };
+  private room = Infinity;
+  private scrolled = 0;
   parent: Fake | undefined;
   children: Fake[] = [];
   private listeners: [string, (event: unknown) => void][] = [];
@@ -37,6 +43,24 @@ class Fake {
     }
   }
 
+  // The list as card.css has it: rows of 28 pixels, 4 around them and a border of 2.
+  offsetWidth = 380;
+  get offsetHeight() {
+    return Math.min(28 * this.children.length + 12, 236, this.room);
+  }
+  get clientHeight() {
+    return this.offsetHeight - 4;
+  }
+  get scrollHeight() {
+    return Math.max(28 * this.children.length + 8, this.clientHeight);
+  }
+  get scrollTop() {
+    return Math.min(this.scrolled, this.scrollHeight - this.clientHeight);
+  }
+  set scrollTop(top: number) {
+    this.scrolled = Math.max(0, top);
+  }
+
   /** Everything of that class below it. */
   all(name: string): Fake[] {
     const below = this.children.flatMap((child) => child.all(name));
@@ -45,7 +69,7 @@ class Fake {
 }
 
 const row = (session: string, more: Partial<Row> = {}): Row =>
-  ({ session, project: `p-${session}`, status: "approval", seconds: 60, bell: "all", window: true, ...more });
+  ({ session, project: `p-${session}`, status: "approval", seconds: 60, bell: "all", window: true, cause: 1, ...more });
 
 function card(rows: Row[]) {
   const [picked, rung] = [vi.fn(), vi.fn()];
@@ -100,10 +124,10 @@ test("no_row_moves_while_the_card_is_open", () => {
   const projects = () => page.all("project").map((name) => name.textContent);
   // The bell of `a` was clicked, and the app sorts it elsewhere now.
   made.show([row("d"), row("b"), row("c"), row("a", { bell: "balloon" })]);
-  expect(projects()).toEqual(["p-a", "p-b", "p-c", "p-d"]);
-  expect(page.all("bell")[0].title).toBe("Yalnızca balon");
+  expect(projects()).toEqual(["p-d", "p-a", "p-b", "p-c"]);
+  expect(page.all("bell")[1].title).toBe("Yalnızca balon");
   made.show([row("d"), row("c"), row("a")]);
-  expect(projects()).toEqual(["p-a", "p-c", "p-d"]);
+  expect(projects()).toEqual(["p-d", "p-a", "p-b", "p-c"]); // `b` has ended
   // Opened anew, it has the order of the app.
   made.hide();
   made.show([row("d"), row("c"), row("a")]);
@@ -113,4 +137,89 @@ test("no_row_moves_while_the_card_is_open", () => {
 test("a_silent_session_that_waits_is_marked", () => {
   const { page } = card([row("a", { bell: "silent" }), row("b"), row("c", { bell: "silent", status: "working" })]);
   expect(page.all("row").map((line) => line.className)).toEqual(["row unheard", "row", "row"]);
+});
+
+const SCREEN: Screen = { height: 1080, left: 0, top: 0, right: 1920, bottom: 1032 };
+
+/** Where each session's row is on screen, and the rectangle the card covers. */
+function laid(made: Card, y: number, screen = SCREEN) {
+  const area = made.place({ x: 900, y }, screen);
+  const page = made.element as unknown as Fake;
+  const [list] = page.children;
+  const [x, top] = (page.style.transform as string).match(/-?[\d.]+/g)!.map(Number);
+  expect([x, top]).toEqual([area.x, area.y]);
+  expect(area.height).toBe(list.offsetHeight + parseFloat(page.style.paddingBottom as string));
+  const at = new Map(list.children.map((line, index) =>
+    [line.all("project")[0].textContent, top + 6 + 28 * index - list.scrollTop]));
+  return { area, at };
+}
+
+test("rows_stay_where_they_are_on_screen_as_others_come_and_go", () => {
+  // In the open, near the top of the screen, and with no room above at all.
+  for (const y of [900, 200, 60]) {
+    const { made } = card([row("a"), row("b"), row("c")]);
+    const before = laid(made, y);
+    let rows = [row("a"), row("b"), row("c")];
+    for (let next = 0; next < 12; next += 1) {
+      rows = [row(`n${next}`), ...rows.filter(({ session }) => next !== 5 || session !== "b")];
+      made.show(rows);
+      const { at, area } = laid(made, y);
+      for (const [project, place] of before.at) expect(at.get(project), `${y} ${next}`).toBe(place);
+      expect(area.x).toBe(before.area.x);
+      expect(area.y).toBeGreaterThanOrEqual(8);
+      expect(area.y + area.height).toBe(before.area.y + before.area.height); // still down to the creature
+    }
+  }
+});
+
+test("a_scrolled_list_stays_where_it_was_scrolled_to", () => {
+  const rows = Array.from({ length: 12 }, (_, index) => row(`${index}`));
+  const { made, page } = card(rows);
+  const [list] = page.children;
+  expect([list.scrollTop, laid(made, 900).at.get("p-0")]).toEqual([0, 900 - 12 - 236 + 6]);
+  list.scrollTop = 40;
+  const before = laid(made, 900);
+  made.show([row("new"), ...rows.slice(1)]);
+  const { at } = laid(made, 900);
+  for (const [project, place] of before.at) expect(at.get(project)).toBe(place);
+});
+
+test("the_card_reaches_the_creature_without_moving_a_row", () => {
+  const { made } = card([row("a"), row("b")]);
+  const before = laid(made, 900);
+  expect(before.area.y + before.area.height).toBe(900);
+  // Another picture is less tall, or taller.
+  for (const y of [925, 890]) {
+    const { area, at } = laid(made, y);
+    expect(at).toEqual(before.at);
+    expect(area.y + area.height).toBeGreaterThanOrEqual(y);
+  }
+  // Another work area, or opened anew: it goes where it belongs now.
+  expect(laid(made, 800, { ...SCREEN, bottom: 932 }).area.y).toBe(before.area.y - 100);
+  made.hide();
+  made.show([row("a"), row("b")]);
+  expect(laid(made, 900).at).toEqual(before.at);
+});
+
+test("sessions_that_come_after_an_empty_card_are_shown_from_the_first", () => {
+  const { made, page } = card([]);
+  made.place({ x: 900, y: 900 }, SCREEN);
+  made.show(Array.from({ length: 12 }, (_, index) => row(`${index}`)));
+  expect(page.children[0].scrollTop).toBe(0);
+});
+
+test("an_ended_session_keeps_its_place_but_does_nothing", () => {
+  const { made, page, picked, rung } = card([row("a", { bell: "silent" }), row("b")]);
+  made.show([row("b")]);
+  const [ended, other] = page.all("row");
+  expect([ended.className, other.className]).toEqual(["row gone", "row"]);
+  expect([ended.all("status")[0].textContent, ended.all("time")[0].textContent]).toEqual(["kapandı", ""]);
+  expect(ended.all("bell")).toEqual([]);
+  ended.all("session")[0].click();
+  expect(ended.all("session")[0].tag).toBe("span");
+  expect([picked.mock.calls, rung.mock.calls]).toEqual([[], []]);
+  // It may only have been forgotten for a while.
+  made.show([row("b"), row("a")]);
+  expect(page.all("row").map((line) => line.className)).toEqual(["row", "row"]);
+  expect(page.all("project").map((name) => name.textContent)).toEqual(["p-a", "p-b"]);
 });

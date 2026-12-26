@@ -1,3 +1,4 @@
+use crate::digest::Digest;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -11,9 +12,10 @@ pub enum Agent {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Kind {
     Working,
-    Waiting { tool: String, input: Value },
+    /// `input` stands for what the tool is given: it is only ever compared.
+    Waiting { tool: String, input: Digest },
     /// `id` tells one use of the tool from another. `helper`: a subagent used it.
-    ToolDone { tool: String, input: Value, id: Option<String>, helper: bool },
+    ToolDone { tool: String, input: Digest, id: Option<String>, helper: bool },
     /// The session itself began or ended using a tool. Says nothing about its alerts or its turn, and
     /// may come late.
     Tool { tool: String, id: Option<String>, running: bool },
@@ -46,21 +48,31 @@ pub struct Event {
     pub kind: Kind,
 }
 
-/// The longest name of a session, in characters.
-const TITLE_CHARS: usize = 40;
+/// The longest name of a session, a folder or a tool that is shown, in characters.
+const NAME_CHARS: usize = 40;
 /// Stands for the user's own folder, whose name is theirs.
 const HOME: &str = "Kullanıcı klasörü";
 
 /// An id longer than this, in bytes, is none.
 const ID_LIMIT: usize = 128;
+/// The longest name of a tool, in characters. Those of real ones end at half of it.
+const TOOL_LIMIT: usize = 256;
+
+/// The field that `relay.rs` puts in the place of `tool_input`. The `http` hooks of versions before
+/// 0.4.0 and older relays send the input itself.
+pub const INPUT_DIGEST: &str = "tool_input_sha256";
 
 /// Turns a Claude Code hook body into an event. `None` for bad or irrelevant bodies.
 pub fn parse_claude(body: &[u8]) -> Option<Event> {
     let body: Value = serde_json::from_slice(body).ok()?;
     let text = |key: &str| body.get(key).and_then(Value::as_str);
-    let tool = || text("tool_name").map(str::to_owned);
-    let input = || body.get("tool_input").cloned().unwrap_or(Value::Null);
-    let agent_id = || text("agent_id").filter(|id| !id.is_empty()).map(str::to_owned);
+    let tool = || text("tool_name").map(tool_name);
+    let input = || {
+        let told = text(INPUT_DIGEST).and_then(Digest::parse);
+        told.unwrap_or_else(|| Digest::of(body.get("tool_input").unwrap_or(&Value::Null)))
+    };
+    let by_helper = || text("agent_id").is_some_and(|id| !id.is_empty());
+    let agent_id = || text("agent_id").filter(|id| !id.is_empty() && id.len() <= ID_LIMIT).map(str::to_owned);
     let use_id = || text("tool_use_id").filter(|id| !id.is_empty() && id.len() <= ID_LIMIT).map(str::to_owned);
     let kind = match text("hook_event_name")? {
         "UserPromptSubmit" => Kind::Working,
@@ -69,14 +81,14 @@ pub fn parse_claude(body: &[u8]) -> Option<Event> {
             Kind::Waiting { tool: tool()?, input: input() }
         }
         // The little ones stand for what subagents do.
-        "PreToolUse" | "PermissionDenied" if agent_id().is_some() => return None,
+        "PreToolUse" | "PermissionDenied" if by_helper() => return None,
         // Auto mode denies a tool after it was told to start, and no other event tells its end.
         event @ ("PreToolUse" | "PermissionDenied") => {
             let tool = tool().filter(|name| !name.is_empty())?;
             Kind::Tool { tool, id: use_id(), running: event == "PreToolUse" }
         }
         "PostToolUse" | "PostToolUseFailure" => {
-            Kind::ToolDone { tool: tool()?, input: input(), id: use_id(), helper: agent_id().is_some() }
+            Kind::ToolDone { tool: tool()?, input: input(), id: use_id(), helper: by_helper() }
         }
         "Stop" => Kind::Done {
             background: body
@@ -93,12 +105,12 @@ pub fn parse_claude(body: &[u8]) -> Option<Event> {
         _ => return None,
     };
     let title = match text("session_title") {
-        Some(title) => Some(clean_title(title)),
+        Some(title) => Some(clean(title)),
         // Every prompt of a session with a name tells it.
         None => (kind == Kind::Working).then(String::new),
     };
     let (project, parent) = place(text("cwd").unwrap_or_default());
-    let session = text("session_id")?.to_owned();
+    let session = text("session_id").filter(|id| id.len() <= ID_LIMIT)?.to_owned();
     Some(Event { agent: Agent::Claude, session, project, parent, title, kind })
 }
 
@@ -110,7 +122,7 @@ pub fn parse_agy(body: &[u8]) -> Option<(Event, u32)> {
     let flag = |key: &str| body.get(key).and_then(Value::as_bool);
     let pid = u32::try_from(body.get("pid")?.as_u64()?).ok().filter(|pid| *pid != 0)?;
     let own = text("conversationId");
-    let session = text("rootConversationId").or(own)?;
+    let session = text("rootConversationId").or(own).filter(|id| id.len() <= ID_LIMIT)?;
     // A subagent must neither end nor answer for the session.
     if own.is_some_and(|own| own != session) {
         return None;
@@ -123,12 +135,12 @@ pub fn parse_agy(body: &[u8]) -> Option<(Event, u32)> {
         // Counted from 0 in every turn.
         "PreInvocation" if body.get("invocationNum").and_then(Value::as_u64) == Some(0) => Kind::TurnStarted,
         "PreInvocation" => Kind::Working,
-        "PreToolUse" if question => Kind::Waiting { tool: tool(), input: Value::Null },
+        "PreToolUse" if question => Kind::Waiting { tool: tool(), input: Digest::default() },
         "PostToolUse" if question => {
-            Kind::ToolDone { tool: tool(), input: Value::Null, id: None, helper: false }
+            Kind::ToolDone { tool: tool(), input: Digest::default(), id: None, helper: false }
         }
         event @ ("PreToolUse" | "PostToolUse") => {
-            Kind::Tool { tool: used?.to_owned(), id: None, running: event == "PreToolUse" }
+            Kind::Tool { tool: tool_name(used?), id: None, running: event == "PreToolUse" }
         }
         "Stop" => match text("terminationReason") {
             _ if flag("error") == Some(true) => Kind::Failed,
@@ -149,16 +161,22 @@ pub fn parse_agy(body: &[u8]) -> Option<(Event, u32)> {
     Some((Event { agent: Agent::Agy, session, project, parent, title: None, kind }, pid))
 }
 
-/// Characters without a width, and those that turn the direction of the text around.
-fn is_unseen(c: char) -> bool {
-    matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+/// Cut the same way in every event, so what belongs together still does.
+fn tool_name(name: &str) -> String {
+    name.chars().take(TOOL_LIMIT).collect()
 }
 
-fn clean_title(title: &str) -> String {
-    let title = title.replace(is_unseen, "");
-    let words = title.split(|c: char| c.is_whitespace() || c.is_control()).filter(|word| !word.is_empty());
+/// Characters without a width, and those that turn the direction of the text around.
+fn is_unseen(c: char) -> bool {
+    matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+}
+
+/// A name as it may be shown: one short line in which everything can be seen. May be empty.
+pub fn clean(name: &str) -> String {
+    let name = name.replace(is_unseen, "");
+    let words = name.split(|c: char| c.is_whitespace() || c.is_control()).filter(|word| !word.is_empty());
     let line = words.collect::<Vec<_>>().join(" ");
-    line.chars().take(TITLE_CHARS).collect::<String>().trim_end().to_owned()
+    line.chars().take(NAME_CHARS).collect::<String>().trim_end().to_owned()
 }
 
 /// The names of the project and of the folder it is in.
@@ -177,9 +195,10 @@ fn place_in(cwd: &str, home: &str) -> (String, String) {
     if lower(&cwd) == home {
         return (HOME.to_owned(), String::new());
     }
-    // Not a drive, and not the user's name, wherever it is.
-    let shown = |parent: &&String| !parent.ends_with(':') && Some(&parent.to_lowercase()) != home.last();
-    (project.clone(), above.last().filter(shown).cloned().unwrap_or_default())
+    // Not a drive, and not the user's name, wherever it is. Compared as it would be shown.
+    let user = home.last().map(|name| clean(name));
+    let shown = |parent: &String| !parent.ends_with(':') && Some(parent.to_lowercase()) != user;
+    (clean(project), above.last().map(|name| clean(name)).filter(shown).unwrap_or_default())
 }
 
 /// Whether Claude still works on the turn through this background task. A command or a monitor may
@@ -344,9 +363,9 @@ mod tests {
     fn agy_events() {
         use serde_json::json;
         let question = || json!({ "toolCall": { "name": "ask_question" } });
-        let (tool, input) = ("AskUserQuestion".to_owned(), Value::Null);
+        let (tool, input) = ("AskUserQuestion".to_owned(), Digest::default());
         assert_eq!(agy("PreInvocation", json!({})), Some(Kind::Working));
-        assert_eq!(agy("PreToolUse", question()), Some(Kind::Waiting { tool: tool.clone(), input: input.clone() }));
+        assert_eq!(agy("PreToolUse", question()), Some(Kind::Waiting { tool: tool.clone(), input }));
         assert_eq!(agy("PostToolUse", question()), Some(Kind::ToolDone { tool, input, id: None, helper: false }));
         for (event, running) in [("PreToolUse", true), ("PostToolUse", false)] {
             let used = agy(event, json!({ "toolCall": { "name": "run_command" } }));
@@ -457,7 +476,7 @@ mod tests {
             assert_eq!(title(event, json!(" a\n\u{1b}b\t ")).as_deref(), Some("a b"));
             assert_eq!(title(event, json!("ş".repeat(99))), Some("ş".repeat(40)));
             // They would hide or turn around what comes after them.
-            for unseen in ['\u{200b}', '\u{200f}', '\u{202a}', '\u{202e}', '\u{2060}', '\u{2069}', '\u{feff}'] {
+            for unseen in ['\u{61c}', '\u{200b}', '\u{200f}', '\u{202a}', '\u{202e}', '\u{2060}', '\u{2069}', '\u{feff}'] {
                 assert_eq!(title(event, json!(format!("{unseen}a{unseen}b {unseen} c"))).as_deref(), Some("ab c"));
                 assert_eq!(title(event, json!(format!("{unseen} {unseen}"))).as_deref(), Some(""));
                 let long = format!("{unseen}ş").repeat(99);
@@ -468,5 +487,79 @@ mod tests {
         assert_eq!(title("UserPromptSubmit", json!(null)).as_deref(), Some(""));
         assert_eq!(title("SessionStart", json!(null)), None);
         assert_eq!(title("Stop", json!(null)), None);
+    }
+
+    #[test]
+    fn a_folder_is_named_as_cleanly_as_a_title() {
+        let place = |cwd: &str| place_in(cwd, r"C:\Users\Ornek");
+        let (project, parent) = place("C:\\x\\\u{202e}i\u{200b}s\\\u{61c}pro\n\u{1b}je\u{2066}");
+        assert_eq!((project.as_str(), parent.as_str()), ("pro je", "is"));
+        let long = "ş".repeat(99);
+        let expected = "ş".repeat(40);
+        assert_eq!(place(&format!(r"C:\{long}\{long}")), (expected.clone(), expected));
+        // Nor does the user's name get through by being hidden from the comparison.
+        assert_eq!(place("C:\\Users\\or\u{200b}nek\\proje").1, "");
+    }
+
+    #[test]
+    fn ids_and_names_of_tools_have_an_end() {
+        use serde_json::json;
+        let parse = |body: Value| parse_claude(body.to_string().as_bytes());
+        let id = |length: usize| "x".repeat(length);
+        let prompt = |session: String| parse(json!({ "hook_event_name": "UserPromptSubmit", "session_id": session }));
+        assert!(prompt(id(ID_LIMIT)).is_some());
+        assert!(prompt(id(ID_LIMIT + 1)).is_none());
+        for event in ["SubagentStart", "SubagentStop"] {
+            let helper = |id: String| parse(json!({ "hook_event_name": event, "session_id": "s", "agent_id": id }));
+            assert!(helper(id(ID_LIMIT)).is_some());
+            assert!(helper(id(ID_LIMIT + 1)).is_none());
+        }
+        // Still a subagent, whatever it is called.
+        let start = json!({ "hook_event_name": "PreToolUse", "session_id": "s", "tool_name": "Bash", "agent_id": id(999) });
+        assert_eq!(parse(start), None);
+        assert!(agy("PreInvocation", json!({ "rootConversationId": null })).is_some());
+        let long = json!({ "pid": 7, "hookEventName": "PreInvocation", "conversationId": id(ID_LIMIT + 1) });
+        assert!(parse_agy(long.to_string().as_bytes()).is_none());
+        // A name is cut the same way at both ends of a request, so they still belong together.
+        let tool = |event: &str| match parse(json!({ "hook_event_name": event, "session_id": "s", "tool_name": id(9999) })) {
+            Some(Event { kind: Kind::Waiting { tool, .. } | Kind::ToolDone { tool, .. } | Kind::Tool { tool, .. }, .. }) => tool,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(tool("PermissionRequest"), id(TOOL_LIMIT));
+        for event in ["PostToolUse", "PreToolUse", "PermissionDenied"] {
+            assert_eq!(tool(event), tool("PermissionRequest"));
+        }
+        let used = json!({ "toolCall": { "name": id(9999) } });
+        assert_eq!(agy("PreToolUse", used), Some(Kind::Tool { tool: id(TOOL_LIMIT), id: None, running: true }));
+    }
+
+    #[test]
+    fn what_a_tool_is_given_is_known_by_its_digest_only() {
+        use serde_json::json;
+        let input = json!({ "command": "gizli", "timeout": 5 });
+        let turned = json!({ "timeout": 5, "command": "gizli" });
+        let kind = |event: &str, field: &str, value: Value| {
+            let mut body = json!({ "hook_event_name": event, "session_id": "s", "tool_name": "Bash" });
+            body[field] = value;
+            parse_claude(body.to_string().as_bytes()).unwrap().kind
+        };
+        let asked = Kind::Waiting { tool: "Bash".into(), input: Digest::of(&input) };
+        // Told by an `http` hook or an older relay, and by the relay of today.
+        assert_eq!(kind("PermissionRequest", "tool_input", input.clone()), asked);
+        assert_eq!(kind("PermissionRequest", "tool_input", turned), asked);
+        assert_eq!(kind("PermissionRequest", INPUT_DIGEST, json!(Digest::of(&input).to_string())), asked);
+        assert!(!format!("{asked:?}").contains("gizli"));
+        for event in ["PostToolUse", "PostToolUseFailure"] {
+            for (field, value) in [("tool_input", input.clone()), (INPUT_DIGEST, json!(Digest::of(&input).to_string()))] {
+                let done = kind(event, field, value);
+                assert!(matches!(done, Kind::ToolDone { input: of, .. } if of == Digest::of(&input)), "{event} {field}");
+            }
+        }
+        // What is not one says nothing.
+        let nothing = Kind::Waiting { tool: "Bash".into(), input: Digest::of(&Value::Null) };
+        for wrong in [json!("gizli"), json!(null), json!(7), json!("")] {
+            assert_eq!(kind("PermissionRequest", INPUT_DIGEST, wrong), nothing);
+        }
+        assert_eq!(kind("PermissionRequest", "tool_input", json!(null)), nothing);
     }
 }

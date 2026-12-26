@@ -1,14 +1,22 @@
-use crate::event::{Agent, Event, Kind};
+use crate::digest::Digest;
+use crate::event::{clean, Agent, Event, Kind};
 use crate::settings::Patience;
 use crate::tool::{Job, Tools};
 use serde::Serialize;
-use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 const QUESTION_TOOL: &str = "AskUserQuestion";
-/// Longest tool name shown in the bubble, in characters.
-const TOOL_CHARS: usize = 40;
+/// How many sessions are known at once, and how many forgotten ones are remembered. Far more than
+/// anyone runs, so this is only met when something floods us: see `make_room`.
+const SESSIONS: usize = 128;
+/// How many unanswered requests of a session are told apart. Beyond that it still waits.
+const REQUESTS: usize = 64;
+/// How many running subagents of a session are counted. The oldest are the first to be taken for
+/// interrupted ones that never reported their end.
+const HELPERS: usize = 256;
+/// How many folders a session keeps its number in.
+const FOLDERS: usize = 64;
 /// A subagent this old is taken to be gone: an interrupted one may never report its end.
 const HELPER_LIFE: Duration = Duration::from_secs(2 * 60 * 60);
 /// A turn that is silent for this long no longer keeps an update waiting: its end may have been lost.
@@ -35,9 +43,7 @@ fn tool_label(tool: &str) -> String {
         Some(rest) => rest.rsplit("__").next().unwrap_or_default(),
         None => tool,
     };
-    let words = name.split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty());
-    let line = words.collect::<Vec<_>>().join(" ");
-    line.chars().take(TOOL_CHARS).collect::<String>().trim_end().to_owned()
+    clean(name)
 }
 
 /// When an unanswered alert reaches each stage, in seconds, latest first.
@@ -214,7 +220,7 @@ enum Phase {
     Idle,
     Working,
     /// Unanswered requests as (tool, input), oldest first. Never empty.
-    Waiting(Vec<(String, Value)>),
+    Waiting(Vec<(String, Digest)>),
     Done { took: Option<Duration> },
     Failed,
 }
@@ -231,6 +237,8 @@ type Folder = (String, String);
 
 struct Session {
     agent: Agent,
+    /// The process that its last event came from, if that is known.
+    process: Option<u32>,
     project: String,
     parent: String,
     /// The name the user gave it, if any. Like all of this only in memory.
@@ -330,7 +338,7 @@ impl Session {
     }
 
     fn await_approval(&mut self, now: Instant, alert: u64) {
-        self.enter(Phase::Waiting(vec![(String::new(), Value::Null)]), now, alert);
+        self.enter(Phase::Waiting(vec![(String::new(), Digest::default())]), now, alert);
         (self.wait, self.waited) = (alert, now);
     }
 
@@ -369,6 +377,19 @@ impl Session {
     fn work(&mut self, now: Instant, alert: u64) {
         self.started.get_or_insert(now);
         self.enter(Phase::Working, now, alert);
+    }
+
+    /// What the user would miss if the session were forgotten, the least first. `None` while it waits
+    /// for an answer.
+    fn worth(&self) -> Option<(u8, bool)> {
+        let rank = match self.phase {
+            Phase::Waiting(_) => return None,
+            // The next event brings it back.
+            Phase::Working => 1,
+            Phase::Done { .. } | Phase::Failed if self.unseen() => 2,
+            Phase::Idle | Phase::Done { .. } | Phase::Failed => 0,
+        };
+        Some((rank, self.bell != Bell::All))
     }
 
     /// Whether there is an alert the user has not seen, snoozed or not.
@@ -410,6 +431,34 @@ impl Session {
     }
 }
 
+/// How many sessions go by the same name: for each project, and for each folder with its parent, by
+/// title. Under an empty title all count, whatever theirs is.
+struct Names(HashMap<(String, Option<String>, String), usize>);
+
+impl Names {
+    fn of<'a>(sessions: impl Iterator<Item = &'a Session>) -> Self {
+        let mut names = HashMap::new();
+        for s in sessions {
+            let ((project, parent), title) = (s.folder(), s.title.to_lowercase());
+            let titles = if title.is_empty() { vec![title] } else { vec![String::new(), title] };
+            for title in titles {
+                *names.entry((project.clone(), Some(parent.clone()), title.clone())).or_default() += 1;
+                *names.entry((project.clone(), None, title)).or_default() += 1;
+            }
+        }
+        Self(names)
+    }
+
+    /// Whether another session of the same folder has the name of `s`, and whether one of another
+    /// folder does.
+    fn shared(&self, s: &Session) -> (bool, bool) {
+        let ((project, parent), title) = (s.folder(), s.title.to_lowercase());
+        let count = |key| self.0.get(&key).copied().unwrap_or(0);
+        let here = count((project.clone(), Some(parent), title.clone()));
+        (here > 1, count((project, None, title)) > here)
+    }
+}
+
 /// What is kept of a turn of agy that nothing was heard of for long, while its process lives.
 struct Forgotten {
     /// As in `Session`: they stay taken.
@@ -442,6 +491,11 @@ impl State {
     }
 
     pub fn apply(&mut self, e: Event, now: Instant) {
+        self.apply_from(None, e, now);
+    }
+
+    /// `process`: where the event comes from. A session it begins may not be taken in: ask `knows`.
+    pub fn apply_from(&mut self, process: Option<u32>, e: Event, now: Instant) {
         if e.kind == Kind::Closed {
             self.remove(&e.session);
             return;
@@ -485,6 +539,9 @@ impl State {
         if !known && matches!(e.kind, Kind::Approval { pending: false, .. }) {
             return;
         }
+        if !known && !self.make_room() {
+            return;
+        }
         let begins = self.begins_turn(&e);
         self.events += 1;
         let alert = self.events;
@@ -493,6 +550,7 @@ impl State {
         let id = e.session.clone();
         let session = self.sessions.entry(e.session).or_insert_with(|| Session {
             agent: e.agent,
+            process,
             project: String::new(),
             parent: String::new(),
             title: String::new(),
@@ -518,6 +576,7 @@ impl State {
             background: false,
             bell,
         });
+        session.process = process.or(session.process);
         // Not every event names its folder.
         if !e.project.is_empty() {
             (session.project, session.parent) = (e.project, e.parent);
@@ -563,7 +622,7 @@ impl State {
                     // A question arrives twice (PreToolUse, PermissionRequest): same alert.
                     // Any other tool that asks again shows a new prompt.
                     let new_prompt = !known || tool != QUESTION_TOOL;
-                    if !known {
+                    if !known && pending.len() < REQUESTS {
                         pending.push((tool, input));
                     }
                     if new_prompt && (session.seen || session.snoozed.is_some()) {
@@ -626,6 +685,12 @@ impl State {
                 session.enter(Phase::Idle, now, alert);
             }
             Kind::AgentStarted { id } => {
+                if session.helpers.len() >= HELPERS && !session.helpers.contains_key(&id) {
+                    let oldest = session.helpers.iter().min_by_key(|(_, since)| **since);
+                    if let Some(oldest) = oldest.map(|(id, _)| id.clone()) {
+                        session.helpers.remove(&oldest);
+                    }
+                }
                 session.helpers.entry(id).or_insert(now);
                 if !known {
                     session.work(now, alert);
@@ -636,31 +701,58 @@ impl State {
         self.number(&id);
     }
 
+    /// Makes room for one more session. The process with the most of them gives one up, so whoever
+    /// floods us only loses their own. First goes what the user would miss the least, the longest
+    /// silent before the others; then of those that wait for an answer the newest, as the flood came
+    /// after the one that counts. `false` if every session waits and has a process of its own.
+    fn make_room(&mut self) -> bool {
+        if self.sessions.len() < SESSIONS {
+            return true;
+        }
+        let mut counts = HashMap::<_, usize>::new();
+        for s in self.sessions.values() {
+            *counts.entry(s.process).or_default() += 1;
+        }
+        let most = counts.values().copied().max().unwrap_or(0);
+        let crowd = || self.sessions.iter().filter(|(_, s)| counts[&s.process] == most);
+        let spare = crowd().filter_map(|(id, s)| Some(((s.worth()?, s.heard), id))).min();
+        let last = spare.map(|(_, id)| id).or_else(|| {
+            crowd().filter(|_| most > 1).max_by_key(|(_, s)| s.wait).map(|(id, _)| id)
+        });
+        let Some(last) = last.cloned() else { return false };
+        self.remove(&last);
+        true
+    }
+
     /// Gives the session the lowest free number of its folder, unless it has one there.
     fn number(&mut self, id: &str) {
-        let Some(folder) = self.sessions.get(id).map(Session::folder) else { return };
+        let Some(session) = self.sessions.get(id) else { return };
+        let folder = session.folder();
+        if session.numbers.contains_key(&folder) {
+            return;
+        }
         let forgotten = self.forgotten.values().map(|f| &f.numbers);
         let all = self.sessions.values().map(|s| &s.numbers).chain(forgotten);
-        let taken: Vec<_> = all.filter_map(|numbers| numbers.get(&folder)).copied().collect();
+        let taken: HashSet<_> = all.filter_map(|numbers| numbers.get(&folder)).copied().collect();
         let free = (1..).find(|number| !taken.contains(number)).unwrap_or(u32::MAX);
         if let Some(session) = self.sessions.get_mut(id) {
-            session.numbers.entry(folder).or_insert(free);
+            if session.numbers.len() >= FOLDERS {
+                session.numbers.clear();
+            }
+            session.numbers.insert(folder, free);
         }
+    }
+
+    fn names(&self) -> Names {
+        Names::of(self.sessions.values())
     }
 
     /// The name of the session wherever the user sees it: `project`, with the title if it has one.
     /// Others with the same are told apart by the parent folder, and in the same folder by number.
-    /// Empty if its folder is not known.
-    fn name(&self, id: &str, s: &Session) -> String {
-        let (folder, title) = (s.folder(), s.title.to_lowercase());
-        let (mut near, mut far) = (false, false);
-        for (_, other) in self.sessions.iter().filter(|(other, _)| *other != id) {
-            let place = other.folder();
-            if place.0 == folder.0 && (title.is_empty() || other.title.to_lowercase() == title) {
-                near |= place == folder;
-                far |= place != folder;
-            }
-        }
+    /// Empty if its folder is not known. `names`: those of all sessions.
+    fn name(names: &Names, s: &Session) -> String {
+        let (folder, title) = (s.folder(), &s.title);
+        let (near, far) = names.shared(s);
         let number = s.numbers.get(&folder).copied().unwrap_or(1);
         let above = far && !s.parent.is_empty();
         let mut name = if above { format!("{}/{}", s.parent, s.project) } else { s.project.clone() };
@@ -668,7 +760,7 @@ impl State {
             if !name.is_empty() {
                 name.push_str(" · ");
             }
-            name.push_str(&s.title);
+            name.push_str(title);
         }
         // The one that is left of several keeps its number, but a first one alone needs none.
         let numbered = near || far && !above || title.is_empty() && number > 1;
@@ -870,6 +962,13 @@ impl State {
             }
             keep
         });
+        while forgotten.len() > SESSIONS {
+            // Those with a bell of their own last.
+            let oldest = forgotten.iter().min_by_key(|(id, f)| (bells.contains_key(*id), f.heard));
+            let Some(oldest) = oldest.map(|(id, _)| id.clone()) else { break };
+            forgotten.remove(&oldest);
+            bells.remove(&oldest);
+        }
     }
 
     /// The tool the session has been using for a while. `None` also while it waits for an answer.
@@ -958,17 +1057,20 @@ impl State {
     /// Every session: those waiting for an answer first, then the ends nobody has seen, then those
     /// at work, then the rest; the oldest first in each.
     pub fn list(&self, now: Instant) -> Vec<Listed> {
-        let mut rows: Vec<_> = self.sessions.iter().map(|(id, s)| s.row(id, self.name(id, s), now)).collect();
+        let names = self.names();
+        let mut rows: Vec<_> =
+            self.sessions.iter().map(|(id, s)| s.row(id, Self::name(&names, s), now)).collect();
         rows.sort_by(|(a, x), (b, y)| a.cmp(b).then_with(|| x.session.cmp(&y.session)));
         rows.into_iter().map(|(_, row)| row).collect()
     }
 
     /// Every alert the user has not seen, snoozed or not, in the order of the card.
     pub fn news(&self, now: Instant) -> Vec<News> {
+        let names = self.names();
         let unseen = self.sessions.iter().filter(|(_, s)| s.unseen());
         let mut news: Vec<_> = unseen
             .map(|(id, s)| {
-                let (key, listed) = s.row(id, self.name(id, s), now);
+                let (key, listed) = s.row(id, Self::name(&names, s), now);
                 (key, News { number: s.news, alert: s.alert, listed })
             })
             .collect();
@@ -1038,7 +1140,7 @@ impl State {
         let age = age_at.saturating_duration_since(s.from);
         let stays = s.lingering() || s.minor();
         let nudge = if stays { Stage::Bubble } else { stage_at(age, self.speed()) };
-        let project = self.name(id, s);
+        let project = Self::name(&self.names(), s);
         let mut question = false;
         let (mood, mut stage, mut text) = match &s.phase {
             _ if held => (Mood::Work, Stage::Calm, String::new()),
@@ -1255,10 +1357,10 @@ mod tests {
         assert_eq!(names(&s), ["web 1", "web 2"]);
     }
     fn waiting(tool: &str, input: Value) -> Kind {
-        Kind::Waiting { tool: tool.into(), input }
+        Kind::Waiting { tool: tool.into(), input: Digest::of(&input) }
     }
     fn tool_done(tool: &str, input: Value) -> Kind {
-        Kind::ToolDone { tool: tool.into(), input, id: None, helper: false }
+        Kind::ToolDone { tool: tool.into(), input: Digest::of(&input), id: None, helper: false }
     }
     fn done() -> Kind {
         Kind::Done { background: false }
@@ -1301,7 +1403,7 @@ mod tests {
         Kind::Tool { tool: tool.into(), id: Some(id.into()), running: true }
     }
     fn ends(tool: &str, id: &str) -> Kind {
-        Kind::ToolDone { tool: tool.into(), input: json!({}), id: Some(id.into()), helper: false }
+        Kind::ToolDone { tool: tool.into(), input: Digest::of(&json!({})), id: Some(id.into()), helper: false }
     }
     /// The tool that runs, however short, and the work.
     fn at(state: &State, session: &str, now: Instant) -> (Option<String>, Option<Job>) {
@@ -1337,7 +1439,7 @@ mod tests {
         let mut s = State::new();
         s.apply(event("a", Kind::Working), t);
         s.apply(event("a", starts("Task", "1")), t);
-        let read = Kind::ToolDone { tool: "Read".into(), input: json!({}), id: Some("2".into()), helper: true };
+        let read = Kind::ToolDone { tool: "Read".into(), input: Digest::of(&json!({})), id: Some("2".into()), helper: true };
         s.apply(event("a", read), t);
         assert_eq!(at(&s, "a", t), (Some("Task".into()), None));
         s.apply(event("a", ends("Task", "1")), t);
@@ -2458,7 +2560,7 @@ mod tests {
     #[test]
     fn every_event_of_a_turn_is_a_sign_of_life() {
         let t = Instant::now();
-        let read = Kind::ToolDone { tool: "Read".into(), input: json!({}), id: None, helper: true };
+        let read = Kind::ToolDone { tool: "Read".into(), input: Digest::of(&json!({})), id: None, helper: true };
         let denied = Kind::Tool { tool: "Bash".into(), id: None, running: false };
         for kind in [
             Kind::Working, Kind::TurnStarted, waiting("Bash", json!(1)), waiting("Bash", json!(2)),
@@ -2482,7 +2584,7 @@ mod tests {
     #[test]
     fn a_late_event_does_not_bring_an_ended_turn_back() {
         let t = Instant::now();
-        let read = Kind::ToolDone { tool: "Read".into(), input: json!({}), id: None, helper: true };
+        let read = Kind::ToolDone { tool: "Read".into(), input: Digest::of(&json!({})), id: None, helper: true };
         for end in [done(), Kind::Failed, Kind::Interrupted] {
             let mut s = State::new();
             s.apply(event("a", Kind::Working), t);
@@ -3478,5 +3580,128 @@ mod tests {
             let stage = if lingered { Stage::Center } else { Stage::Bubble };
             check(&s, t + secs(190), Mood::Wait, stage);
         }
+    }
+
+    #[test]
+    fn a_flood_of_sessions_only_pushes_itself_out() {
+        let t = Instant::now();
+        for flood in [Kind::Working, waiting("Bash", json!(1)), done(), Kind::Interrupted] {
+            let mut s = State::new();
+            s.apply_from(Some(1), event("real", waiting("Bash", json!(1))), t);
+            s.apply_from(Some(2), event("idle", Kind::Interrupted), t);
+            for n in 0..3 * SESSIONS {
+                s.apply_from(Some(3), event(&format!("x{n}"), flood.clone()), t + ms(n as u64));
+            }
+            assert_eq!(s.sessions.len(), SESSIONS);
+            assert!(s.alerting("real") && s.knows("idle"), "{flood:?}");
+            // A real one that comes later gets in as well.
+            s.apply_from(Some(4), event("late", waiting("Write", json!(1))), t + secs(9));
+            assert!(s.alerting("late") && s.alerting("real") && s.sessions.len() == SESSIONS, "{flood:?}");
+        }
+    }
+
+    #[test]
+    fn what_the_user_would_miss_goes_last() {
+        let t = Instant::now();
+        let after = |n| t + ms(n);
+        let mut s = State::new();
+        for (n, id) in ["seen", "idle", "bell", "work", "end", "wait"].into_iter().enumerate() {
+            s.apply(event(id, Kind::Working), after(n as u64));
+        }
+        for id in ["seen", "end"] {
+            s.apply(event(id, done()), after(10));
+        }
+        s.seen("seen");
+        for id in ["idle", "bell"] {
+            s.apply(event(id, Kind::Interrupted), after(20));
+        }
+        s.bell("bell", after(20));
+        s.apply(event("wait", waiting("Bash", json!(1))), after(30));
+        // All others wait, so they stay.
+        for n in s.sessions.len()..SESSIONS {
+            s.apply(event(&format!("x{n}"), waiting("Bash", json!(1))), after(40));
+        }
+        for (n, gone) in ["seen", "idle", "bell", "work", "end"].into_iter().enumerate() {
+            assert!(s.knows(gone), "{gone}");
+            s.apply(event(&format!("y{n}"), waiting("Bash", json!(1))), after(50 + n as u64));
+            assert!(!s.remembers(gone) && s.alerting(&format!("y{n}")), "{gone}");
+        }
+        // Then the newest of those that wait.
+        s.apply(event("z", waiting("Bash", json!(1))), after(60));
+        assert!(s.alerting("z") && !s.knows("y4") && s.alerting("y3") && s.alerting("wait"));
+        assert_eq!(s.sessions.len(), SESSIONS);
+    }
+
+    #[test]
+    fn a_session_that_waits_makes_room_for_none_if_it_is_the_only_one_of_its_process() {
+        let t = Instant::now();
+        let mut s = State::new();
+        for n in 0..SESSIONS {
+            s.apply_from(Some(n as u32 + 1), event(&format!("x{n}"), waiting("Bash", json!(1))), t);
+        }
+        s.apply_from(Some(9999), event("late", waiting("Bash", json!(1))), t);
+        assert!(!s.knows("late") && s.sessions.len() == SESSIONS);
+        // What is known goes on as before.
+        s.apply_from(Some(1), event("x0", tool_done("Bash", json!(1))), t);
+        assert!(!s.alerting("x0"));
+        s.apply_from(Some(9999), event("late", waiting("Bash", json!(1))), t);
+        assert!(s.alerting("late") && !s.knows("x0"));
+    }
+
+    #[test]
+    fn what_a_session_remembers_has_an_end() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(prompt("a", "is", "web", ""), t);
+        for n in 0..3 * HELPERS {
+            s.apply(event("a", Kind::AgentStarted { id: n.to_string() }), t + ms(n as u64));
+        }
+        assert_eq!(s.helpers(t + secs(1)), HELPERS as u32);
+        // The last ones are known.
+        s.apply(event("a", Kind::AgentStopped { id: (3 * HELPERS - 1).to_string() }), t + secs(1));
+        assert_eq!(s.helpers(t + secs(1)), HELPERS as u32 - 1);
+        for n in 0..3 * FOLDERS {
+            s.apply(prompt("a", "is", &n.to_string(), ""), t);
+            s.apply(prompt("b", "is", &n.to_string(), ""), t);
+            assert_eq!(names(&s), [format!("{n} 1"), format!("{n} 2")]);
+        }
+        assert!(s.sessions.values().all(|s| s.numbers.len() <= FOLDERS));
+        // However many prompts there are, the oldest is shown and the last answer ends the wait.
+        for n in 0..3 * REQUESTS {
+            s.apply(event("a", waiting("Bash", json!(n))), t);
+        }
+        for n in 0..REQUESTS {
+            assert!(s.alerting("a"), "{n}");
+            s.apply(event("a", tool_done("Bash", json!(n))), t);
+        }
+        check(&s, t, Mood::Work, Stage::Calm);
+    }
+
+    #[test]
+    fn forgotten_sessions_have_an_end_too() {
+        let t = Instant::now();
+        let mut s = State::new();
+        let agy = |id: &str| Event { agent: Agent::Agy, ..event(id, Kind::Working) };
+        for round in 0..3u32 {
+            let now = t + round * 2 * SILENCE;
+            for n in 0..SESSIONS {
+                s.apply(agy(&format!("{round}.{n}")), now + ms(n as u64));
+            }
+            if round == 0 {
+                s.bell("0.0", now);
+            }
+            s.drop_silent(now + SILENCE + secs(1), |_| true);
+            assert!(s.sessions.is_empty() && s.forgotten.len() == SESSIONS);
+        }
+        // The user's choice is kept the longest.
+        assert!(s.remembers("0.0") && !s.forgot("0.1") && !s.forgot("2.0") && s.forgot("2.1"));
+        assert_eq!(s.bells.len(), 1);
+    }
+
+    #[test]
+    fn the_name_of_a_tool_shows_all_it_has() {
+        assert_eq!(tool_label("mcp__x__\u{202e}a\u{61c}b\u{200b}\n\u{1b}c\u{2066}"), "ab c");
+        assert_eq!(tool_label(&"ş".repeat(99)), "ş".repeat(40));
+        assert_eq!(tool_label("\u{200b}"), "");
     }
 }

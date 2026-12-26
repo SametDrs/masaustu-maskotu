@@ -32,6 +32,7 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow, Wry};
 use tauri_plugin_notification::NotificationExt;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VIRTUAL_KEY, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON,
@@ -424,7 +425,7 @@ pub enum Move {
 #[derive(Default)]
 struct Terminal {
     pid: u32,
-    /// Creation time of the process, if known.
+    /// Creation time of the process. Not known if that had ended by the time its event was handled.
     created: Option<u64>,
     window: Option<isize>,
     /// Where Warp shows it, if it said so. Only in memory.
@@ -449,7 +450,8 @@ impl Terminal {
     fn ended(&self, desktop: &impl Desktop) -> bool {
         match desktop.life(self.pid) {
             Life::Gone => true,
-            Life::Running(created) => self.created.is_some_and(|c| c != created),
+            // Whatever runs under an id whose process had ended came after that.
+            Life::Running(created) => self.created != Some(created),
             Life::Unknown => self.window.is_some_and(|w| !desktop.alive(w)),
         }
     }
@@ -633,7 +635,8 @@ impl<D: Desktop> Engine<D> {
         let Self { desktop, agents, .. } = self;
         agents.retain(|pid, known| match desktop.life(*pid) {
             Life::Gone => false,
-            Life::Running(created) => known.is_none_or(|known| known == created),
+            // One that Windows would not tell of at first is known from here on.
+            Life::Running(created) => *known.get_or_insert(created) == created,
             Life::Unknown => true,
         });
         let hidden = self.hidden();
@@ -679,7 +682,7 @@ impl<D: Desktop> Engine<D> {
         let session = event.session.clone();
         let closed = event.kind == Kind::Closed;
         let submitted = self.state.begins_turn(&event);
-        self.state.apply(event, now);
+        self.state.apply_from(pid, event, now);
         if closed {
             self.terminals.remove(&session);
             return None;
@@ -1583,7 +1586,8 @@ enum Message {
     Settings(Settings),
     Demo,
     Mute(Mute),
-    Event(Event, Option<u32>, Option<Pane>),
+    /// With its place in the queue, which is free again once the event is dealt with.
+    Event(Event, Option<u32>, Option<Pane>, OwnedSemaphorePermit),
     Window(String, u64, Option<isize>),
     Ready,
     Lack(Lack),
@@ -1840,9 +1844,12 @@ struct Lookup {
     prefer: [isize; 2],
 }
 
+/// How many lookups may wait for the one that runs.
+const LOOKUPS: usize = 64;
+
 /// Walking the processes takes a while, so one thread does it for all sessions, in order.
-fn lookup_worker(engine: Sender<Message>) -> Sender<Lookup> {
-    let (tx, rx) = mpsc::channel::<Lookup>();
+fn lookup_worker(engine: Sender<Message>) -> SyncSender<Lookup> {
+    let (tx, rx) = mpsc::sync_channel::<Lookup>(LOOKUPS);
     std::thread::spawn(move || {
         for Lookup { session, pid, number, prefer } in rx {
             let found = window::window_of(pid, &prefer);
@@ -2007,7 +2014,7 @@ fn run_engine(overlay: Overlay, tray: Tray, rx: Receiver<Message>, tx: Sender<Me
     };
     loop {
         match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
-            Ok(Message::Event(event, pid, pane)) => {
+            Ok(Message::Event(event, pid, pane, _place)) => {
                 let about = event.session.clone();
                 let lookup = engine.event(event, pid, Instant::now());
                 if let Some((pid, pane)) = pid.zip(pane) {
@@ -2016,7 +2023,8 @@ fn run_engine(overlay: Overlay, tray: Tray, rx: Receiver<Message>, tx: Sender<Me
                 if let Some((session, pid)) = lookup {
                     let prefer = engine.preferred(&session);
                     let number = engine.lookup(&session);
-                    let _ = lookups.send(Lookup { session, pid, number, prefer });
+                    // With too many before it, a later event of the session asks again.
+                    let _ = lookups.try_send(Lookup { session, pid, number, prefer });
                 }
             }
             Ok(Message::Window(session, number, found)) => engine.window(&session, number, found),
@@ -2276,14 +2284,24 @@ pub(crate) fn port() -> u16 {
     server::PORT
 }
 
+/// How many events may wait for the engine, and as many again for a place among those.
+const EVENTS: usize = 256;
+
+/// Hands the events on to the engine. Its own queue has no end, so each event needs a place there.
+async fn forward(mut events: tokio::sync::mpsc::Receiver<server::Report>, engine: Sender<Message>) {
+    let places = Arc::new(Semaphore::new(EVENTS));
+    while let Some((event, pid, pane)) = events.recv().await {
+        let Ok(place) = places.clone().acquire_owned().await else { return };
+        if engine.send(Message::Event(event, pid, pane, place)).is_err() {
+            return;
+        }
+    }
+}
+
 fn listen(app: AppHandle, engine: Sender<Message>, heard: Arc<Heard>) {
     let port = port();
-    let (tx, mut rx) = tokio::sync::mpsc::channel(256);
-    tauri::async_runtime::spawn(async move {
-        while let Some((event, pid, pane)) = rx.recv().await {
-            let _ = engine.send(Message::Event(event, pid, pane));
-        }
-    });
+    let (tx, rx) = tokio::sync::mpsc::channel(EVENTS);
+    tauri::async_runtime::spawn(forward(rx, engine));
     tauri::async_runtime::spawn(async move {
         if let Err(error) = server::serve(port, tx, heard).await {
             eprintln!("port {port}: {error}");
@@ -2395,6 +2413,7 @@ pub fn start(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::digest::Digest;
     use crate::media::Playback;
     use crate::settings::Patience;
     use crate::state::Bell;
@@ -2567,10 +2586,10 @@ mod tests {
         Event { agent: Agent::Claude, session: session.into(), project, parent, title: None, kind }
     }
     fn waiting() -> Kind {
-        Kind::Waiting { tool: "Bash".into(), input: serde_json::Value::Null }
+        Kind::Waiting { tool: "Bash".into(), input: Digest::default() }
     }
     fn answer() -> Kind {
-        Kind::ToolDone { tool: "Bash".into(), input: serde_json::Value::Null, id: None, helper: false }
+        Kind::ToolDone { tool: "Bash".into(), input: Digest::default(), id: None, helper: false }
     }
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
@@ -5461,7 +5480,7 @@ mod tests {
             assert_eq!(video(&mut e, t, 1), []);
             assert_eq!(e.view.stage, Stage::Calm);
             // What other tools and subagents do is not the answer.
-            let other = Kind::ToolDone { tool: "Read".into(), input: serde_json::Value::Null, id: None, helper: false };
+            let other = Kind::ToolDone { tool: "Read".into(), input: Digest::default(), id: None, helper: false };
             for kind in [other, started("1"), Kind::Done { background: true }] {
                 e.event(event("a", kind), Some(1), t);
                 assert_eq!(video(&mut e, t, 5), []);
@@ -5488,7 +5507,7 @@ mod tests {
     fn the_next_prompt_of_the_same_wait_keeps_the_video_paused() {
         let t = Instant::now();
         let (mut e, _) = paused(1, t);
-        let write = Kind::Waiting { tool: "Write".into(), input: serde_json::Value::Null };
+        let write = Kind::Waiting { tool: "Write".into(), input: Digest::default() };
         e.event(event("a", write), Some(1), t);
         e.clicked("a", t);
         e.event(event("a", answer()), Some(1), t);
@@ -6846,5 +6865,74 @@ mod tests {
         let view = e.tick(t + 3 * MINUTE).payload.unwrap().view;
         assert_eq!((view.session.as_deref(), view.stage), (Some("a"), Stage::Bubble));
         assert!(e.demo.is_none());
+    }
+
+    #[test]
+    fn a_process_that_had_ended_already_is_not_taken_for_its_successor() {
+        let t = Instant::now();
+        let fake = Fake::default();
+        let mut e = Engine::new(fake.clone());
+        // It ended between its last words and their arrival here.
+        fake.lives.borrow_mut().insert(1, Life::Gone);
+        e.event(event("a", waiting()), Some(1), t);
+        assert!(e.state.alerting("a"));
+        // Its id is in use again before anyone has looked.
+        fake.lives.borrow_mut().insert(1, Life::Running(5));
+        e.tick(t);
+        assert!(e.terminals.is_empty() && !e.state.knows("a"));
+    }
+
+    #[test]
+    fn an_agent_whose_age_was_not_known_does_not_keep_the_app_for_its_successor() {
+        let t = Instant::now();
+        let fake = Fake::default();
+        let mut e = Engine::new(fake.clone());
+        fake.lives.borrow_mut().insert(1, Life::Unknown);
+        e.agent(1);
+        assert!(!e.deserted(t) && !e.deserted(t + DESERTED));
+        fake.lives.borrow_mut().insert(1, Life::Running(5));
+        assert!(!e.deserted(t) && !e.deserted(t + DESERTED));
+        fake.lives.borrow_mut().insert(1, Life::Running(6));
+        assert!(!e.deserted(t) && e.deserted(t + DESERTED));
+    }
+
+    #[test]
+    fn a_flood_from_one_process_leaves_the_sessions_of_others_alone() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[("a", 1, 10)], t);
+        for n in 0..1000 {
+            e.event(event(&format!("x{n}"), waiting()), Some(2), t + ms(1));
+        }
+        e.tick(t + ms(2));
+        assert_eq!(e.view.session.as_deref(), Some("a"));
+        // Nothing is left of those that had to go.
+        assert!(e.terminals.len() < 200 && e.terminals.keys().all(|id| e.state.knows(id)));
+        e.event(event("b", waiting()), Some(3), t + ms(3));
+        assert!(e.state.alerting("a") && e.state.alerting("b"));
+    }
+
+    #[test]
+    fn events_wait_for_the_engine_in_a_queue_with_an_end() {
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let (tx, rx) = tokio::sync::mpsc::channel(EVENTS);
+        let (engine, queue) = mpsc::channel();
+        let send = |count: usize| {
+            let sent = (0..count).filter(|_| tx.try_send((event("a", waiting()), Some(1), None)).is_ok()).count();
+            // Everything that can go on does.
+            runtime.block_on(async { for _ in 0..4 * EVENTS { tokio::task::yield_now().await } });
+            sent
+        };
+        runtime.spawn(forward(rx, engine));
+        assert_eq!((send(EVENTS), send(EVENTS)), (EVENTS, EVENTS));
+        // The engine is busy: the hooks do not wait, and nothing piles up.
+        assert!(send(3 * EVENTS) <= 1);
+        let first: Vec<_> = queue.try_iter().collect();
+        assert_eq!(first.len(), EVENTS);
+        assert_eq!(send(0), 0);
+        assert_eq!(queue.try_iter().count(), 0);
+        // Dealt with, they make room for the next.
+        drop(first);
+        assert_eq!(send(0), 0);
+        assert!(queue.try_iter().count() >= EVENTS);
     }
 }

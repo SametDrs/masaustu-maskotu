@@ -4,10 +4,12 @@
 //! prints nothing, ends with 0 whatever happens, and never takes longer than a second. Claude Code
 //! could call the app itself, but would then report an error at every hook while the app is closed.
 
-use crate::window::{self, Life};
+use crate::digest::Digest;
+use crate::event::{clean, INPUT_DIGEST};
 use crate::server::{PANE_HEADER, PID_HEADER};
 use crate::tab::Pane;
-use crate::{app, launch};
+use crate::window::{self, Life};
+use crate::{app, launch, peer};
 use serde_json::{json, Deserializer, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
@@ -34,11 +36,8 @@ const SHELLS: [&str; 4] = ["cmd.exe", "powershell.exe", "pwsh.exe", "conhost.exe
 const INPUT_LIMIT: u64 = 16 * 1024 * 1024;
 /// That of Claude Code can hold a whole edited file, before and after.
 const CLAUDE_LIMIT: u64 = 64 * 1024 * 1024;
-/// The fields of a Claude Code hook that the app reads.
-const CLAUDE_FIELDS: [&str; 9] = [
-    "hook_event_name", "session_id", "cwd", "tool_name", "tool_input", "tool_use_id", "agent_id",
-    "background_tasks", "session_title",
-];
+/// The fields of a Claude Code hook that the app reads as they are.
+const CLAUDE_FIELDS: [&str; 6] = ["hook_event_name", "session_id", "cwd", "tool_name", "tool_use_id", "agent_id"];
 /// Programs a session is started from by hand. The desktop app is not among them.
 const TERMINALS: [&str; 7] = [
     "cmd.exe", "powershell.exe", "pwsh.exe", "bash.exe", "nu.exe", "WindowsTerminal.exe", "Code.exe",
@@ -136,13 +135,22 @@ fn unwanted(input: &Value) -> bool {
     bare(input) && input.get("agent_id").and_then(Value::as_str).is_some_and(|id| !id.is_empty())
 }
 
-/// The part of a Claude Code hook's input that the app may know. What a tool is given only where an
-/// answer has to be told from others.
+/// The part of a Claude Code hook's input that the app may know. What a tool is given only by its
+/// digest, and only where an answer has to be told from others. The name of the session as it will be
+/// shown, and of the tasks that go on just what kind they are.
 fn claude_report(input: &Value) -> Value {
-    let bare = bare(input);
-    let fields = CLAUDE_FIELDS.iter().filter(|key| !bare || **key != "tool_input");
-    let fields = fields.filter_map(|key| Some(((*key).to_owned(), input.get(*key)?.clone())));
-    Value::Object(fields.collect())
+    let fields = CLAUDE_FIELDS.iter().filter_map(|key| Some(((*key).to_owned(), input.get(*key)?.clone())));
+    let mut report = Value::Object(fields.collect());
+    if let Some(given) = input.get("tool_input").filter(|_| !bare(input)) {
+        report[INPUT_DIGEST] = Digest::of(given).to_string().into();
+    }
+    if let Some(tasks) = input.get("background_tasks").and_then(Value::as_array) {
+        report["background_tasks"] = tasks.iter().map(|task| json!({ "type": task.get("type").and_then(Value::as_str) })).collect();
+    }
+    if let Some(title) = input.get("session_title").and_then(Value::as_str) {
+        report["session_title"] = clean(title).into();
+    }
+    report
 }
 
 /// The part of a hook's input that the app may know. Of an error only that there is one.
@@ -288,7 +296,16 @@ fn about(pid: u32, pane: Option<Pane>) -> String {
 /// `pid`: the process that the report is about, if the body does not say.
 fn post(port: u16, path: &str, pid: Option<u32>, body: &str) -> io::Result<()> {
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    let mut stream = TcpStream::connect_timeout(&address, CONNECT)?;
+    tell(TcpStream::connect_timeout(&address, CONNECT)?, path, pid, body)
+}
+
+/// Not a word unless the app is at the other end: any user of this computer could have taken the
+/// port before it.
+fn tell(mut stream: TcpStream, path: &str, pid: Option<u32>, body: &str) -> io::Result<()> {
+    if !peer::is_the_app(&stream) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let port = stream.peer_addr()?.port();
     // A hung app must not hold up whoever waits for us.
     stream.set_read_timeout(Some(TIME))?;
     let length = body.len();
@@ -360,12 +377,21 @@ mod tests {
     fn only_the_needed_fields_of_claude_are_passed_on() {
         let input = json!({
             "hook_event_name": "PostToolUse", "session_id": "s", "cwd": r"C:\x\proje",
-            "tool_name": "Write", "tool_input": { "file_path": "a" }, "tool_response": "gizli",
+            "tool_name": "Write", "tool_input": { "file_path": "gizli" }, "tool_response": "gizli",
             "prompt": "gizli", "transcript_path": "gizli",
         });
-        assert_eq!(claude_report(&input), json!({
+        let report = claude_report(&input);
+        assert_eq!(report, json!({
             "hook_event_name": "PostToolUse", "session_id": "s", "cwd": r"C:\x\proje",
-            "tool_name": "Write", "tool_input": { "file_path": "a" },
+            "tool_name": "Write", "tool_input_sha256": Digest::of(&input["tool_input"]).to_string(),
+        }));
+        assert!(!report.to_string().contains("gizli"));
+        let input = json!({
+            "hook_event_name": "Stop", "session_id": "s",
+            "background_tasks": [{ "id": "1", "type": "shell", "command": "gizli" }, { "id": "2" }],
+        });
+        assert_eq!(claude_report(&input), json!({
+            "hook_event_name": "Stop", "session_id": "s", "background_tasks": [{ "type": "shell" }, { "type": null }],
         }));
     }
 
@@ -374,6 +400,8 @@ mod tests {
         for event in ["SessionStart", "UserPromptSubmit"] {
             let mut input = json!({ "hook_event_name": event, "session_id": "s", "session_title": "Deneme" });
             assert_eq!(claude_report(&input), input);
+            input["session_title"] = format!(" \u{202e}{}", "ş".repeat(999)).into();
+            assert_eq!(claude_report(&input)["session_title"], "ş".repeat(40));
             input.as_object_mut().unwrap().shift_remove("session_title");
             assert_eq!(claude_report(&input), input);
         }
@@ -584,5 +612,31 @@ mod tests {
         assert!(head.contains(&format!("\r\nHost: 127.0.0.1:{port}\r\n")));
         let (event, pid) = parse_agy(&body).unwrap();
         assert_eq!((event.kind, event.project.as_str(), pid), (Kind::Failed, "proje", 7));
+    }
+
+    /// However large the hook, what is passed on is not.
+    #[test]
+    fn a_large_edit_makes_a_small_report() {
+        let input = json!({
+            "hook_event_name": "PostToolUse", "session_id": "s", "cwd": r"C:\x\proje", "tool_name": "Write",
+            "tool_input": { "file_path": "a", "content": "x".repeat(8 * 1024 * 1024) },
+        });
+        let report = claude_report(&input).to_string();
+        assert!(report.len() < 1024, "{}", report.len());
+        assert_eq!(parse_claude(report.as_bytes()), parse_claude(input.to_string().as_bytes()));
+    }
+
+    #[test]
+    fn a_server_that_cannot_be_known_hears_nothing() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        // Nobody waits at the port any more, so whose it was cannot be told.
+        drop(listener);
+        let told = tell(stream, "claude", Some(7), "gizli");
+        assert_eq!(told.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        let mut heard = Vec::new();
+        server.read_to_end(&mut heard).unwrap();
+        assert_eq!(heard, b"");
     }
 }

@@ -1,41 +1,56 @@
 //! Local receiver for agent hooks. It only observes: every accepted request gets `200 {}`.
 
 use crate::event::{parse_agy, parse_claude, Agent, Event};
-use crate::relay;
 use crate::tab::Pane;
-use axum::body::Bytes;
-use axum::extract::rejection::BytesRejection;
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use crate::{peer, relay};
+use axum::body::{Body, HttpBody};
+use axum::extract::connect_info::Connected;
+use axum::extract::{ConnectInfo, Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
+use axum::serve::{IncomingStream, Listener};
 use axum::Router;
+use std::future::{poll_fn, Future};
 use std::net::{Ipv4Addr, SocketAddr};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
-use tokio::net::TcpListener;
-use tokio::sync::mpsc;
-use windows::Win32::NetworkManagement::IpHelper::{
-    GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID,
-    TCP_TABLE_OWNER_PID_CONNECTIONS,
-};
-use windows::Win32::Networking::WinSock::AF_INET;
+use tokio::io::{self, AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{mpsc, Mutex, OwnedSemaphorePermit, Semaphore};
+use tokio::time::{sleep, Sleep};
 
 pub const PORT: u16 = 47831;
 /// Names the process of Claude Code when `relay.rs` speaks for it.
 pub const PID_HEADER: &str = "Yaratik-Pid";
 /// Names the pane of Warp it runs in, only beside the process.
 pub const PANE_HEADER: &str = "Yaratik-Bolme";
-/// `PostToolUse` repeats the input and can add the whole edited file. Losing one leaves its session
-/// waiting, so the limit is far above any real body.
-const BODY_LIMIT: usize = 64 * 1024 * 1024;
+/// `relay.rs` sends about a kilobyte. The `http` hooks of versions before 0.4.0 send all that a tool
+/// was given and has answered, and losing the end of one leaves its session waiting. What it answered
+/// goes on to Claude, whose API takes no request above 32 MB.
+const BODY_LIMIT: usize = 32 * 1024 * 1024;
+/// Only one body above this is kept at a time.
+const SMALL: usize = 64 * 1024;
+static LARGE: Mutex<()> = Mutex::const_new(());
+
+/// How many connections are open at once. A hook is done in milliseconds, so one more only waits.
+const PLACES: usize = 32;
+/// The same for those of nobody we know. One more is hung up on, and they take no place of the others.
+const STRANGERS: usize = 4;
+/// How long a connection is listened to. Whoever has a hook for us sends it at once, and gives up on
+/// us after two seconds.
+const PATIENCE: Duration = Duration::from_secs(5);
 
 /// An event, its process, and where Warp shows it.
 pub type Report = (Event, Option<u32>, Option<Pane>);
 type Sender = mpsc::Sender<Report>;
-type Shared = (Sender, u16, Arc<Heard>);
+type Shared = (Sender, Arc<Heard>);
+/// Tells the process of a client, by its address and our port: `peer::client`.
+type Lookup = fn(SocketAddr, u16) -> Option<u32>;
 
 /// When each source was last heard from. Only the time, and only in memory. Atomic, so that noting
 /// it never makes a hook wait.
@@ -80,73 +95,166 @@ impl Heard {
     }
 }
 
-/// Listens on `127.0.0.1:port`. Fails if the port is taken.
-pub async fn serve(port: u16, tx: Sender, heard: Arc<Heard>) -> std::io::Result<()> {
-    serve_on(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?, tx, heard).await
+/// Our open port. Finds out who is there before a word is read.
+struct Door {
+    listener: TcpListener,
+    port: u16,
+    lookup: Lookup,
+    patience: Duration,
+    places: Arc<Semaphore>,
+    strangers: Arc<Semaphore>,
 }
 
-async fn serve_on(listener: TcpListener, tx: Sender, heard: Arc<Heard>) -> std::io::Result<()> {
-    let port = listener.local_addr()?.port();
+impl Door {
+    fn new(listener: TcpListener) -> io::Result<Self> {
+        Ok(Self {
+            port: listener.local_addr()?.port(),
+            listener,
+            lookup: peer::client,
+            patience: PATIENCE,
+            places: Arc::new(Semaphore::new(PLACES)),
+            strangers: Arc::new(Semaphore::new(STRANGERS)),
+        })
+    }
+}
+
+/// The process at the other end, if it is one of the user's.
+#[derive(Debug, Clone, Copy)]
+struct Caller(Option<u32>);
+
+impl Connected<IncomingStream<'_, Door>> for Caller {
+    fn connect_info(stream: IncomingStream<'_, Door>) -> Self {
+        *stream.remote_addr()
+    }
+}
+
+impl Listener for Door {
+    type Io = Connection;
+    type Addr = Caller;
+
+    async fn accept(&mut self) -> (Connection, Caller) {
+        loop {
+            // Goes on after an error by itself.
+            let (stream, address) = Listener::accept(&mut self.listener).await;
+            // Takes less than a millisecond, and nobody else gets in meanwhile.
+            let caller = (self.lookup)(address, self.port);
+            let place = match caller {
+                Some(_) => self.places.clone().acquire_owned().await.ok(),
+                None => self.strangers.clone().try_acquire_owned().ok(),
+            };
+            if let Some(place) = place {
+                let over = Box::pin(sleep(self.patience));
+                return (Connection { stream, over, _place: place }, Caller(caller));
+            }
+        }
+    }
+
+    fn local_addr(&self) -> io::Result<Caller> {
+        Ok(Caller(Some(std::process::id())))
+    }
+}
+
+/// A connection that nothing is read from once its time is over: neither the rest of a request nor
+/// another one. An answer still gets through.
+struct Connection {
+    stream: TcpStream,
+    over: Pin<Box<Sleep>>,
+    _place: OwnedSemaphorePermit,
+}
+
+impl AsyncRead for Connection {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context, buffer: &mut ReadBuf) -> Poll<io::Result<()>> {
+        if self.over.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(io::ErrorKind::TimedOut.into()));
+        }
+        Pin::new(&mut self.stream).poll_read(cx, buffer)
+    }
+}
+
+impl AsyncWrite for Connection {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context, bytes: &[u8]) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(cx, bytes)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
+/// Listens on `127.0.0.1:port`. Fails if the port is taken.
+pub async fn serve(port: u16, tx: Sender, heard: Arc<Heard>) -> io::Result<()> {
+    let door = Door::new(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?)?;
+    serve_at(door, tx, heard).await
+}
+
+async fn serve_at(door: Door, tx: Sender, heard: Arc<Heard>) -> io::Result<()> {
     let app = Router::new()
         .route("/claude", post(claude))
         .route("/agy", post(agy))
-        .layer(DefaultBodyLimit::max(BODY_LIMIT))
-        .layer(middleware::from_fn_with_state(port, local_only))
-        .with_state((tx, port, heard));
-    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await
+        .layer(middleware::from_fn_with_state(door.port, local_only))
+        .with_state((tx, heard));
+    axum::serve(door, app.into_make_service_with_connect_info::<Caller>()).await
 }
 
-/// Keeps web pages out: browsers send `Origin`, and DNS rebinding shows up in `Host`.
+/// Keeps web pages out: browsers send `Origin`, and DNS rebinding shows up in `Host`. Every answer
+/// ends its connection, so none is kept open for a next request.
 async fn local_only(State(port): State<u16>, request: Request, next: Next) -> Response {
     let headers: &HeaderMap = request.headers();
     let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
     let local = host.is_some_and(|host| {
         host == format!("127.0.0.1:{port}") || host == format!("localhost:{port}")
     });
-    if !local || headers.contains_key(header::ORIGIN) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    next.run(request).await
+    let mut response = if !local || headers.contains_key(header::ORIGIN) {
+        StatusCode::FORBIDDEN.into_response()
+    } else {
+        next.run(request).await
+    };
+    response.headers_mut().insert(header::CONNECTION, HeaderValue::from_static("close"));
+    response
 }
 
 /// Told by `relay.rs`, or by Claude Code itself with the hooks of versions before 0.4.0.
 async fn claude(
-    State((tx, port, heard)): State<Shared>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    State((tx, heard)): State<Shared>,
+    ConnectInfo(caller): ConnectInfo<Caller>,
     headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
+    body: Body,
 ) -> Response {
-    if let Some(event) = body.ok().and_then(|body| parse_claude(&body)) {
-        // Looked up before replying, while the client's socket surely exists.
-        let (pid, pane) = match headers.get(PID_HEADER) {
-            None => (client_pid(peer.port(), port), None),
-            Some(told) => {
-                let told = told.to_str().ok().and_then(|pid| pid.parse().ok());
-                let Some(pid) = told else { return passive() };
-                if !speaks_for(pid, peer.port(), port).await {
-                    return passive();
-                }
-                // Any process here can send one, so it is not taken as it comes.
-                let pane = headers.get(PANE_HEADER).and_then(|pane| Pane::parse(pane.to_str().ok()?));
-                (Some(pid), pane)
-            }
-        };
+    // Before the body is read: it is kept only for those who may tell us something.
+    let Some((pid, pane)) = about(caller, &headers).await else { return refuse(body).await };
+    if let Some(event) = read(body, BODY_LIMIT, parse_claude).await {
         heard.note(Agent::Claude);
         // A full channel drops the event: the hook must never wait for us.
-        let _ = tx.try_send((event, pid, pane));
+        let _ = tx.try_send((event, Some(pid), pane));
     }
     passive()
+}
+
+/// The process of Claude Code that the caller speaks for, and the pane of Warp it runs in.
+async fn about(Caller(caller): Caller, headers: &HeaderMap) -> Option<(u32, Option<Pane>)> {
+    let caller = caller?;
+    let Some(told) = headers.get(PID_HEADER) else { return Some((caller, None)) };
+    let pid = told.to_str().ok()?.parse().ok()?;
+    if !speaks_for(pid, caller).await {
+        return None;
+    }
+    // Any process of the user can send one, so it is not taken as it comes.
+    let pane = headers.get(PANE_HEADER).and_then(|pane| Pane::parse(pane.to_str().ok()?));
+    Some((pid, pane))
 }
 
 /// Told by `relay.rs`, which is gone in a moment, so the body names the process of agy. The relay
 /// still waits for the reply, and nobody can speak for a process that did not start it.
 async fn agy(
-    State((tx, port, heard)): State<Shared>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    body: Result<Bytes, BytesRejection>,
+    State((tx, heard)): State<Shared>,
+    ConnectInfo(Caller(caller)): ConnectInfo<Caller>,
+    body: Body,
 ) -> Response {
-    if let Some((event, pid)) = body.ok().and_then(|body| parse_agy(&body)) {
-        if speaks_for(pid, peer.port(), port).await {
+    let Some(caller) = caller else { return refuse(body).await };
+    if let Some((event, pid)) = read(body, BODY_LIMIT, parse_agy).await {
+        if speaks_for(pid, caller).await {
             heard.note(Agent::Agy);
             let _ = tx.try_send((event, Some(pid), None));
         }
@@ -156,62 +264,39 @@ async fn agy(
 
 /// Whether the client was started by `pid`. Walks all processes, so not on the threads that answer
 /// the other hooks.
-async fn speaks_for(pid: u32, client_port: u16, server_port: u16) -> bool {
-    let check = move || {
-        client_pid(client_port, server_port).is_some_and(|client| relay::started(pid, client))
-    };
-    tokio::task::spawn_blocking(check).await.unwrap_or(false)
+async fn speaks_for(pid: u32, client: u32) -> bool {
+    tokio::task::spawn_blocking(move || relay::started(pid, client)).await.unwrap_or(false)
+}
+
+/// The answer to one that is not believed: the same as to all others.
+async fn refuse(body: Body) -> Response {
+    read(body, 0, |_| None::<()>).await;
+    passive()
+}
+
+/// What `parse` makes of the body. All of that is read, or its sender may miss the answer, but it is
+/// forgotten once it is longer than `limit`. `None` also if it does not come to an end in time.
+async fn read<T>(mut body: Body, limit: usize, parse: impl FnOnce(&[u8]) -> Option<T>) -> Option<T> {
+    let mut kept = Some(Vec::new());
+    let mut large = None;
+    while let Some(frame) = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
+        let Ok(data) = frame.ok()?.into_data() else { continue };
+        kept = kept.filter(|kept| kept.len() + data.len() <= limit);
+        let Some(kept) = &mut kept else {
+            large = None;
+            continue;
+        };
+        if large.is_none() && kept.len() + data.len() > SMALL {
+            large = Some(LARGE.lock().await);
+        }
+        kept.extend_from_slice(&data);
+    }
+    parse(&kept?)
 }
 
 /// The answer without an opinion.
 fn passive() -> Response {
     ([(header::CONTENT_TYPE, "application/json")], "{}").into_response()
-}
-
-/// The process owning the client end of a loopback connection.
-fn client_pid(client_port: u16, server_port: u16) -> Option<u32> {
-    // Ports are stored in network byte order in the low 16 bits.
-    let port = |raw: u32| u16::from_be(raw as u16);
-    let loopback = u32::from_ne_bytes(Ipv4Addr::LOCALHOST.octets());
-    let mut size = 0u32;
-    // `u32` storage keeps the table aligned.
-    let mut buffer: Vec<u32> = Vec::new();
-    // The table can grow between the size query and the read, so retry a few times.
-    for _ in 0..4 {
-        let table = (!buffer.is_empty()).then(|| buffer.as_mut_ptr().cast());
-        // SAFETY: `table` is null or points to at least `size` writable bytes.
-        let status = unsafe {
-            GetExtendedTcpTable(
-                table,
-                &mut size,
-                false,
-                u32::from(AF_INET.0),
-                TCP_TABLE_OWNER_PID_CONNECTIONS,
-                0,
-            )
-        };
-        if status == 0 && !buffer.is_empty() {
-            let table = buffer.as_ptr().cast::<MIB_TCPTABLE_OWNER_PID>();
-            // SAFETY: on success the buffer holds a count followed by that many rows.
-            let rows: &[MIB_TCPROW_OWNER_PID] = unsafe {
-                std::slice::from_raw_parts(
-                    std::ptr::addr_of!((*table).table).cast(),
-                    (*table).dwNumEntries as usize,
-                )
-            };
-            return rows
-                .iter()
-                .find(|row| {
-                    row.dwLocalAddr == loopback
-                        && port(row.dwLocalPort) == client_port
-                        && port(row.dwRemotePort) == server_port
-                })
-                .map(|row| row.dwOwningPid)
-                .filter(|pid| *pid != 0);
-        }
-        buffer = vec![0; (size as usize).div_ceil(4)];
-    }
-    None
 }
 
 #[cfg(test)]
@@ -233,12 +318,18 @@ mod tests {
     }
 
     fn start_heard(capacity: usize) -> (Runtime, u16, Events, Arc<Heard>) {
+        start_at(capacity, |_| {})
+    }
+
+    /// `change`: what is different at this door.
+    fn start_at(capacity: usize, change: impl FnOnce(&mut Door)) -> (Runtime, u16, Events, Arc<Heard>) {
         let runtime = Runtime::new().unwrap();
-        let listener = runtime.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let mut door = runtime.block_on(async { Door::new(TcpListener::bind("127.0.0.1:0").await?) }).unwrap();
+        change(&mut door);
+        let port = door.port;
         let (tx, rx) = mpsc::channel(capacity);
         let heard = Arc::new(Heard::default());
-        runtime.spawn(serve_on(listener, tx, heard.clone()));
+        runtime.spawn(serve_at(door, tx, heard.clone()));
         (runtime, port, rx, heard)
     }
 
@@ -447,5 +538,134 @@ mod tests {
         let port = taken.local_addr().unwrap().port();
         let (tx, _rx) = mpsc::channel(1);
         assert!(Runtime::new().unwrap().block_on(serve(port, tx, Arc::default())).is_err());
+    }
+
+    /// What comes back on a connection until its end.
+    fn answer(mut stream: TcpStream) -> String {
+        stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut answer = String::new();
+        // One that is hung up on may also break.
+        let _ = stream.read_to_string(&mut answer);
+        answer
+    }
+
+    /// The beginning of a request with `length` bytes to follow.
+    fn head(port: u16, path: &str, length: usize) -> String {
+        format!("POST /{path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {length}\r\n\r\n")
+    }
+
+    #[test]
+    fn a_stranger_is_answered_like_everybody_and_not_believed() {
+        let (_runtime, port, mut rx, heard) = start_at(4, |door| door.lookup = |_, _| None);
+        let host = format!("127.0.0.1:{port}");
+        let starter = relay::starter();
+        // Whatever it says of itself.
+        for about in ["", &format!("{PID_HEADER}: {starter}\r\n")] {
+            for body in [VALID, "{not json", &" ".repeat(BODY_LIMIT + 1)] {
+                assert_eq!(post(port, &host, about, body), (200, "{}".into()));
+            }
+        }
+        assert_eq!(post_to("agy", port, &host, "", &from_agy(starter)), (200, "{}".into()));
+        assert!(rx.try_recv().is_err());
+        assert_eq!(both(&heard), (false, false));
+    }
+
+    #[test]
+    fn a_process_is_not_the_one_that_only_has_its_id() {
+        // The caller is known, but neither is nor was started by the one it names.
+        let (_runtime, port, mut rx, _) = start_at(4, |door| door.lookup = |_, _| Some(4));
+        let host = format!("127.0.0.1:{port}");
+        let about = format!("{PID_HEADER}: {}\r\n", relay::starter());
+        assert_eq!(post(port, &host, &about, VALID), (200, "{}".into()));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn one_that_goes_silent_is_not_waited_for() {
+        let (_runtime, port, mut rx, _) = start_at(4, |door| door.patience = Duration::from_millis(300));
+        let begin = |text: &str| {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            stream.write_all(text.as_bytes()).unwrap();
+            stream
+        };
+        let start = Instant::now();
+        // In the middle of the head, or before it.
+        for text in ["", "POST /claude HTTP/1.1\r\nHost:"] {
+            assert!(!answer(begin(text)).contains("200"), "{text}");
+        }
+        // In the middle of the body, which is still answered.
+        for path in ["claude", "agy"] {
+            let answer = answer(begin(&format!("{}{{", head(port, path, 99))));
+            assert!(answer.starts_with("HTTP/1.1 200") && answer.ends_with("{}"), "{answer}");
+        }
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_connection_ends_with_its_answer() {
+        let (_runtime, port, mut rx) = start(4);
+        // Without asking for that.
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(stream, "{}{VALID}", head(port, "claude", VALID.len())).unwrap();
+        let start = Instant::now();
+        assert!(answer(stream).to_ascii_lowercase().contains("connection: close"));
+        assert!(start.elapsed() < PATIENCE);
+        assert!(rx.try_recv().is_ok());
+    }
+
+    #[test]
+    fn one_connection_too_many_waits_and_is_not_lost() {
+        let (_runtime, port, mut rx, _) = start_at(4, |door| {
+            door.places = Arc::new(Semaphore::new(2));
+            door.patience = Duration::from_secs(1);
+        });
+        let silent: Vec<_> = (0..2).map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap()).collect();
+        let mut late = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(late, "{}{VALID}", head(port, "claude", VALID.len())).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(rx.try_recv().is_err());
+        // The two are given up on.
+        assert!(answer(late).starts_with("HTTP/1.1 200"));
+        assert!(rx.try_recv().is_ok());
+        drop(silent);
+    }
+
+    #[test]
+    fn strangers_take_no_place_of_the_others() {
+        // The first forty connections.
+        static ASKED: AtomicU64 = AtomicU64::new(0);
+        let (_runtime, port, mut rx, _) = start_at(4, |door| {
+            door.lookup = |address, port| peer::client(address, port).filter(|_| ASKED.fetch_add(1, Relaxed) >= 40);
+            door.strangers = Arc::new(Semaphore::new(2));
+        });
+        let strangers: Vec<_> = (0..40).map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap()).collect();
+        // Those beyond the second are hung up on at once.
+        let start = Instant::now();
+        let mut open = 0;
+        for mut stream in &strangers {
+            stream.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+            let waits = |kind| matches!(kind, std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut);
+            open += usize::from(stream.read(&mut [0]).is_err_and(|error| waits(error.kind())));
+        }
+        assert!(open <= 2 && start.elapsed() < PATIENCE, "{open}");
+        assert_eq!(post(port, &format!("127.0.0.1:{port}"), "", VALID), (200, "{}".into()));
+        assert!(rx.try_recv().is_ok() && start.elapsed() < PATIENCE);
+    }
+
+    #[test]
+    fn large_bodies_come_one_after_the_other_and_all_count() {
+        let (_runtime, port, mut rx) = start(8);
+        let host = format!("127.0.0.1:{port}");
+        let body = format!(
+            r#"{{"session_id":"s","hook_event_name":"PostToolUse","tool_name":"Write","tool_response":"{}"}}"#,
+            "x".repeat(2 * 1024 * 1024)
+        );
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| assert_eq!(post(port, &host, "", &body), (200, "{}".into())));
+            }
+        });
+        assert_eq!(std::iter::from_fn(|| rx.try_recv().ok()).count(), 4);
     }
 }

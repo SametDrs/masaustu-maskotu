@@ -11,11 +11,13 @@
     "allow-bell",
     "allow-snooze",
     "allow-mute",
+    "allow-quit",
     "allow-summarized",
     "allow-sessions",
     "allow-ready",
     "allow-custom-mascot",
     "allow-set-home",
-    "allow-meet"
+    "allow-meet",
+    "allow-open-settings"
   ]
 }

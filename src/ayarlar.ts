@@ -476,6 +476,11 @@ function connect() {
   });
 }
 
+// The browser's own menu only serves to paste.
+addEventListener("contextmenu", (event) => {
+  if (!(event.target as Element).closest("textarea, [type=text]")) event.preventDefault();
+});
+
 async function start() {
   if (import.meta.env.DEV && !isTauri()) api = (await import("./ayarlar-mock")).mock();
   connect();

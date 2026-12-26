@@ -1,0 +1,13 @@
+/* The empty foot reaches down to the creature. Above the number of the little ones. */
+#menu { position: absolute; left: 0; top: 0; z-index: 1; user-select: none; }
+#menu .items { display: grid; grid-auto-rows: 28px; box-sizing: border-box; padding: 4px; border: 2px solid #2b2a33;
+  border-radius: 14px; background: #fff; box-shadow: 0 0 0 2px #fff, 0 4px 14px rgb(0 0 0 / 0.35);
+  animation: menu 150ms ease-out; }
+#menu button { padding: 0 12px; border: 0; border-radius: 8px; background: none; color: #2b2a33; cursor: pointer;
+  font: 600 13px/1.35 "Segoe UI", sans-serif; text-align: left; white-space: nowrap; }
+#menu button:enabled:hover { background: #ece9f5; }
+#menu button:disabled { opacity: 0.45; cursor: default; }
+@keyframes menu { from { opacity: 0; transform: translateY(6px); } }
+@media (prefers-reduced-motion: reduce) {
+  #menu .items { animation: none; }
+}

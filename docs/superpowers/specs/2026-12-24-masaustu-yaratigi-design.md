@@ -22,7 +22,8 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 - O pencereye dönmek "gördü" sayılır: dürtme kesilir. Maskotun duraklattığı video cevapla devam eder (bkz. "Videoya dönüş").
 - Öndeki pencere tam ekransa maskot çalışırken, boştayken ve uyarı görüldükten sonra gizlenir. Onay, soru, hata ya da bitiş uyarısı varsa görünür: alt kenardan yürüyerek girer, uyarı bitince aynı yoldan çıkar.
 - **Ben açana kadar gizle** seçiliyse uyarıda da görünmez (0.8.0), bkz. "Daha az rahatsızlık".
-- Maskota tıklamak dürtmeyi susturur ve oturumun penceresini öne getirir.
+- Maskota tıklamak dürtmeyi susturur ve oturumun penceresini öne getirir. Uyarının balonuna tıklamak da aynıdır (0.8.0).
+- Sağ tık küçük bir menü açar (0.8.0), bkz. "Sağ tık menüsü ve balon".
 - Uyarı 3 dakika ertelenebilir (0.8.0), bkz. "Daha az rahatsızlık".
 - Birden çok oturumda onay bekleyen öne geçer; balonda proje adı ve onay isteyen araç yazar: `sbypass: Bash onayı bekliyor (+1)`. `+1`, uyarısı görülmemiş diğer oturumların sayısıdır. Komut metni gösterilmez. Aynı projede birkaç oturum varsa ad "Oturum kartı" bölümündeki gibi ayırt edilir.
 - Onayda `!`, soruda `?` işareti çıkar.
@@ -40,7 +41,7 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 3. **Yalnızca Windows bildirimi:** En kolayı, ama video izlerken kolay kaçar.
 
 ## Teknik kararlar
-- Tauri + Rust; şeffaf, hep üstte, maskot dışında tıklamayı geçiren pencere.
+- Tauri + Rust; şeffaf, hep üstte pencere. Maskot, açık kart, açık menü ve işe yarayan balon dışında tıklamayı geçirir.
 - Hook'lar yalnızca `127.0.0.1` üzerindeki uygulamaya gider, kısa timeout ile. Uygulama kapalıyken Claude Code'u engellemez.
 - Claude hook'ları `command` türündedir ve `--claude-olay` ile uygulamanın kendi ileticisini çalıştırır (Samet'in isteği, 2026-12-26). Eski `http` hook'ları uygulama kapalıyken her olayda `ECONNREFUSED` hatası gösteriyordu. İletici hiçbir şey yazdırmaz, her durumda `0` ile çıkar. Eski hook'lar **Yeniden kur** ile yerinde değiştirilir; o zamana kadar çalışmayı sürdürür.
 - Olaylar: `UserPromptSubmit`, `PermissionRequest`, `PreToolUse` (`AskUserQuestion`), `PostToolUse`, `Stop`, `StopFailure`, `Interrupt`, `SessionEnd`.
@@ -129,6 +130,7 @@ Samet istedi (2026-12-25). Maskot sol tuşla tutulup istenen yere bırakılır; 
 - Windows'ta animasyonlar kapalıysa paraşüt yerine yumuşak geçişle iner.
 - Basılıyken fare 12 pikselden fazla kayarsa sürükleme sayılır; dövme serisi sürerken bu sınır 32 pikseldir, el kayınca seri sıfırlanmaz (Samet istedi, 2026-12-26). Ayarlarda yoktur.
 - Sürüklemek tıklama sayılmaz, uyarıyı kapatmaz. Esc sürüklemeyi iptal eder.
+- Sağ tuşla sürüklenmez. Sol tuşla tutarken sağ tuşa basmak hiçbir şey yapmaz (0.8.0).
 - Uyarı ortadayken bırakılırsa o da iner ve uyarı görev çubuğunun üstünde sürer; yalnızca balon varken bırakılırsa süresi gelince yine ortaya yürür.
 
 ## Fırlatma ve yan ekran
@@ -148,7 +150,7 @@ Samet istedi (2026-12-26, 0.5.0). Amaç maskotla oynamak ve onu istenen ekrana a
 Samet istedi (2026-12-26, 0.5.0). Metinler ve sayılar Claude'un önerisi, elle denemede kesinleşecek.
 
 - Uyurken 1-3 dakikada bir uyanır, 4 saniye konuşur ve yeniden uyur. Vurunca (3. tıklama), elde sallanınca, fırlatılınca ve yere inince de konuşabilir.
-- Yalnızca küçük balondur: ses, ortaya gelme ve video durdurma yoktur. Uyarı, tanışma balonu ve oturum kartı her zaman önce gelir.
+- Yalnızca küçük balondur: ses, ortaya gelme ve video durdurma yoktur. Tıklamayı alttaki pencereye geçirir. Uyarı, tanışma balonu ve oturum kartı her zaman önce gelir.
 - Susturulmuşken, ekran kilitliyken ve maskot gizliyken uykudan uyanıp konuşmaz.
 - Uyanma, uyarı, susturma, tanışma balonu, oturum kartı, gizlenme ya da elle tutmayla hemen biter; süre baştan sayılır. Susturulmuşken hiçbir replik çıkmaz, dövme cümleleri de.
 - Fırlatınca hep, inince iki seferde bir konuşur; yavaş bırakınca konuşmaz. Fırlatma repliği uçuş boyunca, en az 2,5 saniye durur; iniş repliği onu bekler.
@@ -178,8 +180,30 @@ Sonraki sürüm, 2. faz. Ayrıntılar Claude'un önerisi, elle denemede kesinle�
   - Ekran kilitliyken süre durur. Susturma varken dolarsa uyarı susturma bitince görünür.
   - Önceden balonda bekletilen uyarı erteleme bitince yeniden bekletilmez, aynı bitiş için konfeti yeniden çıkmaz.
   - Yalnızca bellektedir, diske yazılmaz.
+  - Balondaki **3 dk sonra** düğmesinden ya da sağ tık menüsünden seçilir.
 - 30 saniyeden kısa süren işte "bitti" yalnızca balondur, ortaya gelmez. Süre bilinmiyorsa uzun sayılır. Sabır ayarı bu 30 saniyeyi değiştirmez.
 - Hareket alanı: ayarlarda çalışma alanının genişliğine göre başlangıç ve bitiş yüzdesi. Varsayılan %0-%100 değildir: ayar yapılmadıysa eski kısa gezinti sürer. Elle bırakılan yer serbesttir, kendi yürüyüşü aralıkta kalır. Uyarıda ortaya gelme aralıktan etkilenmez.
+
+## Sağ tık menüsü ve balon
+0.8.0. Samet istedi (2026-12-26). Ayrıntılar Claude'un önerisi, elle denemede kesinleşecek.
+
+- Maskota sağ tıklayınca üstünde menü açılır. Satırlar sırayla: **3 dk sonra hatırlat** (yalnızca uyarı varken), **Ayarlar**, **5 dakika sustur**, **30 dakika sustur**, **Ben açana kadar gizle**, **Susturmayı bitir** (yalnızca susturulmuşken), **Çık**. Tepsideki aynı adlı satırlarla aynı işi yapar.
+- Kart gibi maskotun penceresinde çizilir, odak almaz. Tarayıcının kendi menüsü hiçbir yerde açılmaz; tek istisna ayarlardaki yazı alanlarıdır, yapıştırmak için.
+- Sağ tık dövme, sevme ya da sürükleme sayılmaz, uyarıyı kapatmaz, pencere getirmez. Susturulmuşken de menü açılır.
+- Elde tutarken ve havadayken açılmaz. Kaçan ya da canı yanan maskot menü açılınca yatışır.
+- Menü açılınca kart kapanır; menü açıkken kart açılmaz, balon görünmez, maskot olduğu yerde durur, konuşmaz. Söylenecek ipucu menü kapanınca söylenir.
+- Şunlarda kapanır: satır seçilince, yeniden sağ tıklanınca, maskota basılınca, fare menüden ve maskottan 0,3 saniye ayrılınca, maskot gizlenince, ekran ya da çalışma alanı değişince. Ekranın dışına taşmaz.
+- Uyarı sürerken süre işler. Menü açılırken var olan uyarı ilerlerse menü açık kalır, maskot menü kapanınca ortaya yürür. Başka bir uyarı maskotu ortaya çağırırsa menü de kart gibi kapanır.
+- Erteleme satırı menü açıkken ilk görülen uyarı içindir. O uyarı biterse ya da yerine başkası geçerse satır kalkar; yenisini ertelemek için menü yeniden açılır. Öbür satırlar yer değiştirmez: susturma o arada biterse **Susturmayı bitir** yerinde soluk kalır.
+- Satıra ya da düğmeye basılıyken menü ve balon değişmez, yerinden oynamaz. Basılan düğme yalnızca basıldığı uyarıyı erteler; o uyarı bittiyse hiçbir şey yapmaz.
+
+Balon tıklaması:
+- Uyarının balonunda küçük bir **3 dk sonra** düğmesi vardır. Balonun kalanına tıklamak maskota tıklamakla aynıdır.
+- Özet balonu oturum kartını açar. Birkaç oturumu anlattığı için düğmesi yoktur; 15 saniye sonra uyarının kendi balonu düğmesiyle döner.
+- Tanışma balonu Ayarlar'ı açar. Denemenin balonunda düğme, menüsünde erteleme satırı yoktur.
+- Sohbet, dövme cümleleri ve "sekmesine bak" ipucu tıklamayı geçirir.
+- Yeni çıkan ya da başka bir uyarıya geçen balon 0,4 saniye tıklama saymaz: çift tıklama sıradaki uyarıyı görülmeden kapatmasın.
+- Tıklama alanı yalnızca görünen balon ya da menü kadar büyür, kapanınca hemen küçülür.
 
 ## Dövme tepkileri
 Samet istedi. Tıklama sayıları (3 ve 6) onun kararı, kalan sayılar elle denemede kesinleşecek öneriler.
@@ -188,6 +212,7 @@ Samet istedi. Tıklama sayıları (3 ve 6) onun kararı, kalan sayılar elle den
 - Serinin ilk tıklaması eskisi gibi oturumun penceresini öne getirir, sonrakiler getirmez.
 - Köşede koşarken tıklanırsa ya da 1,5 saniyeden uzun elde tutulursa küçük balonda birkaç cümleden biri çıkar: "Artık canımı yakma, lütfen dur" gibi. Ses çıkmaz.
 - 4 saniye dokunulmazsa sakinleşir ve yerine yürür.
+- Sağ tık dövme sayılmaz (0.8.0).
 - Uyarı varken ilk tıklama uyarıyı kapatıp oturuma götürür, dövme sayılmaz. Yeni uyarı gelirse tepki hemen kesilir.
 - Windows'ta animasyonlar kapalıysa koşmaz; yalnızca yüz ve balon değişir.
 
@@ -256,7 +281,7 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
 ## İlk tanışma
 0.4.0.
 
-- Açılışta Claude hook'ları eksikse, ya da hiç yoksa ve Antigravity de bağlı değilse, maskot bunu balonla söyler; tıklanınca Ayarlar açılır. Her sürümde bir kez çıkar. Ses, ortaya gelme ve video durdurma yoktur; gerçek uyarı balonun yerini alır.
+- Açılışta Claude hook'ları eksikse, ya da hiç yoksa ve Antigravity de bağlı değilse, maskot bunu balonla söyler; maskota ya da balona tıklanınca Ayarlar açılır. Her sürümde bir kez çıkar. Ses, ortaya gelme ve video durdurma yoktur; gerçek uyarı balonun yerini alır.
 - Hiçbir şey kendiliğinden kurulmaz.
 - Ayarlar'da sürüm numarası ve sürümler sayfasını tarayıcıda açan düğme vardır. Yeni sürüm denetimi "Otomatik güncelleme" bölümündedir.
 - Ses düzeyinin yanındaki **Dinle** düğmesi dört sesi sırayla bir kez çalar.
@@ -267,7 +292,7 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
 0.4.0. Sayılar elle denemede kesinleşecek.
 
 - Uyarı yokken fare, tuşa basılmadan maskotun üstünde kısa sürede birkaç kez yön değiştirirse maskot gözlerini kapatır ve kalp çıkar. Üstünden bir kez geçmek sayılmaz. Ses çıkmaz.
-- Dövme tepkisi sürüyorsa sevmek onu yatıştırır. Tıklama, sürükleme ve gelen uyarı sevmeyi hemen keser.
+- Dövme tepkisi sürüyorsa sevmek onu yatıştırır. Tıklama, sürükleme, sağ tık menüsü ve gelen uyarı sevmeyi hemen keser. Menü açıkken sevilmez.
 - Yavrular büyük maskot dövülünce birbirine sokulur, sevilince birlikte bir kez zıplar.
 - Windows'ta animasyonlar kapalıysa yalnızca yüz ve kalp görünür, hareket oynamaz.
 
@@ -286,7 +311,7 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
   - Oturum adı ve numara yalnızca bellektedir, günlüğe yazılmaz.
 - Sıra: cevap bekleyenler, görülmemiş biten ya da hata verenler, çalışanlar, kalanlar. Oturum yoksa "Açık oturum yok" yazar.
 - Satıra tıklayınca o oturumun penceresi öne gelir ve uyarısı görülmüş sayılır. Penceresi bulunamayan satır tıklanamaz.
-- Yalnızca sakinken ve balon varken açılır; sürüklerken, dövülürken, sevilirken, inerken ve maskot ortadayken açılmaz. Fare karttan ve maskottan ayrılınca kapanır. Kart açıkken maskot gezinmez.
+- Yalnızca sakinken ve balon varken açılır; sürüklerken, dövülürken, sevilirken, inerken ve maskot ortadayken açılmaz. Fare karttan ve maskottan ayrılınca ya da sağ tık menüsü açılınca kapanır. Kart açıkken maskot gezinmez.
 - Kart açıkken hiçbir satır ekranda yer değiştirmez, zil farenin altından kaçmaz (0.6.0):
   - Genişliği sabittir. Yeni oturum en üste eklenir, kart yukarı doğru büyür. Yukarıda yer kalmayınca ya da 8 satırı geçince liste kayar; yeni satır görünmek için yukarı kaydırılır.
   - Biten oturumun satırı kart kapanana kadar yerinde soluk durur, "kapandı" yazar, zili yoktur ve tıklanamaz.
@@ -313,7 +338,7 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
 - Özet ayrı bir uyarı değildir: ekrandaki uyarının balonundaki yazının yerine geçer. Aşamalar, ses, video durdurma ve devam ettirme, kilit ve tam ekran davranışı hiç değişmez. Kendi sesi yoktur.
 - 15 saniye görünür, sonra uyarının kendi yazısı döner. Haberi geçen oturum özetten düşer; ikiden az haber kalınca ya da yeni bir uyarı gelince özet hemen biter.
 - Aynı haberler bir kez özetlenir. En az 2 saniye göründüyse, tıklandıysa ya da kart açıldıysa söylenmiş sayılır. Araya yeni bir haber girerse sonraki dönüşte hepsi yeniden özetlenir.
-- Tıklayınca oturum kartı açılır; maskot ortadaysa kart kapanana kadar orada durur. Zil değişince ya da kart açılırken zaten var olan bir uyarı öne geçince veya ilerleyince kart açık kalır; sonradan gelen yeni bir uyarı maskotu ortaya çağırırsa kapanır. Fare o sırada maskottan ayrılmışsa kart kendiliğinden kapanır, maskot yoluna devam eder. Pencere öne gelmez, hiçbir oturum görülmüş sayılmaz. `Ctrl+Alt+Y` özete değil, alttaki uyarıya uyar.
+- Maskota ya da özet balonuna tıklayınca oturum kartı açılır; maskot ortadaysa kart kapanana kadar orada durur. Zil değişince ya da kart açılırken zaten var olan bir uyarı öne geçince veya ilerleyince kart açık kalır; sonradan gelen yeni bir uyarı maskotu ortaya çağırırsa kapanır. Fare o sırada maskottan ayrılmışsa kart kendiliğinden kapanır, maskot yoluna devam eder. Pencere öne gelmez, hiçbir oturum görülmüş sayılmaz. `Ctrl+Alt+Y` özete değil, alttaki uyarıya uyar.
 - Sessiz oturumlar özete girmez, yalnızca balonda olanlar girer. Ertelenen uyarı da girer; ama özet başka bir uyarının balonunda görünür, ekranda uyarı yoksa çıkmaz.
 - Susturulmuşken özet çıkmaz; çıkmışken susturulur ya da kilitlenirse biter. Susturma sırasındaki dönüş sonradan özetlenmez. Mikrofon kullanılırken yalnızca yazı olduğu için çıkar.
 - Deneme ve tanışma balonu uyarı varken olmadığından özetle çakışmaz. Kart açıksa özet yerine kart kalır. Maskot elde ya da havadayken yalnızca yazı değişir.
@@ -330,7 +355,7 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
   - deneme
   - ilk tanışma balonu
   - maskotun durdurduğu, henüz devam etmeyen video
-  - açık oturum kartı
+  - açık oturum kartı ya da sağ tık menüsü
   - maskot elde ya da bırakılalı 20 saniye olmamış (iniş ve yeni yerin kaydı)
   - açık ya da açılmakta olan ayarlar penceresi
   - son oturum bittiği için kapanmak üzere olan uygulama

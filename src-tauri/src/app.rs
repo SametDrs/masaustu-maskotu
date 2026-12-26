@@ -1473,8 +1473,10 @@ struct Hold {
 #[derive(Default)]
 struct Grip {
     rect: Option<Rect>,
-    /// The open card, if any.
+    /// The open card or menu, if any.
     card: Option<Rect>,
+    /// The balloon, if a click on it does something.
+    balloon: Option<Rect>,
     /// While the creature is held, everywhere: the pointer may outrun it.
     hold: Option<Hold>,
     /// When it was last let go.
@@ -1489,13 +1491,28 @@ impl Grip {
         if rect.is_none() {
             self.hold = None;
             self.card = None;
+            self.balloon = None;
         }
         self.rect = rect;
     }
 
-    /// There is no card without the creature.
+    /// There is neither card nor menu without the creature.
     fn set_card(&mut self, card: Option<Rect>) {
         self.card = card.filter(|_| self.rect.is_some());
+    }
+
+    /// Nor a balloon.
+    fn set_balloon(&mut self, balloon: Option<Rect>) {
+        self.balloon = balloon.filter(|_| self.rect.is_some());
+    }
+
+    /// The overlay is there now. On another monitor nothing hangs above the creature where it did: until
+    /// the page has told where, clicks go through.
+    fn moved(&mut self, origin: (i32, i32)) {
+        if std::mem::replace(&mut self.origin, origin) != origin {
+            self.card = None;
+            self.balloon = None;
+        }
     }
 
     fn hold(&mut self, on: bool, now: Instant) {
@@ -1505,7 +1522,7 @@ impl Grip {
         self.hold = (on && self.rect.is_some()).then_some(Hold { since: now, down: false });
     }
 
-    /// Whether the user is at the creature or its card, or it is not back in its place since.
+    /// Whether the user is at the creature, its card or its menu, or it is not back in its place since.
     fn busy(&self, now: Instant) -> bool {
         let landing = |let_go| now.saturating_duration_since(let_go) < LANDING;
         self.hold.is_some() || self.card.is_some() || self.let_go.is_some_and(landing)
@@ -1514,7 +1531,7 @@ impl Grip {
     fn catches(&self, x: i32, y: i32) -> bool {
         let (x, y) = (x - self.origin.0, y - self.origin.1);
         let on = |rect: Option<Rect>| rect.is_some_and(|rect| rect.contains(x, y));
-        self.hold.is_some() || on(self.rect) || on(self.card)
+        self.hold.is_some() || on(self.rect) || on(self.card) || on(self.balloon)
     }
 
     /// Ends the hold with the button or Esc, whatever the page does.
@@ -1736,11 +1753,24 @@ pub async fn sessions(link: tauri::State<'_, Link>) -> Result<Vec<Row>, ()> {
     Ok(wait.await.ok().and_then(Result::ok).unwrap_or_default())
 }
 
+/// All that takes the mouse. What is left out does not.
 #[tauri::command]
-pub fn hitbox(rect: Option<Rect>, card: Option<Rect>, link: tauri::State<'_, Link>) {
+pub fn hitbox(
+    rect: Option<Rect>,
+    card: Option<Rect>,
+    balloon: Option<Rect>,
+    link: tauri::State<'_, Link>,
+) {
     let mut grip = link.grip.lock().unwrap_or_else(PoisonError::into_inner);
     grip.set_rect(rect);
     grip.set_card(card);
+    grip.set_balloon(balloon);
+}
+
+/// The same as the row of the tray.
+#[tauri::command]
+pub fn quit(app: AppHandle) {
+    app.exit(0);
 }
 
 /// The creature was pressed, or let go.
@@ -2129,7 +2159,7 @@ fn carry(overlay: isize, grip: &Mutex<Grip>, screen: &Screen, rescales: bool) ->
     cover(overlay, screen, rescales);
     let area = area(overlay);
     if let Some(area) = area {
-        grip.lock().unwrap_or_else(PoisonError::into_inner).origin = (area.left, area.top);
+        grip.lock().unwrap_or_else(PoisonError::into_inner).moved((area.left, area.top));
     }
     if area == Some(rect_of(screen)) {
         Move::Done
@@ -2173,7 +2203,8 @@ fn cover(overlay: isize, screen: &Screen, rescales: bool) {
     put(x, y, width, height);
 }
 
-/// The overlay takes the mouse only while the cursor is on the mascot or its card, or holds it.
+/// The overlay takes the mouse only while the cursor is on the mascot, its card, its menu or a balloon
+/// that is worth a click, or holds it.
 fn follow_cursor(overlay: WebviewWindow, grip: Arc<Mutex<Grip>>) {
     let mut inside = false;
     loop {
@@ -2285,7 +2316,7 @@ fn tray(app: &tauri::App) -> Result<Tray, Box<dyn std::error::Error>> {
             "mute30" => ask_mute(app, Mute::For(Duration::from_secs(30 * 60))),
             "hide" => ask_mute(app, Mute::Hide),
             "unmute" => ask_mute(app, Mute::End),
-            "quit" => app.exit(0),
+            "quit" => self::quit(app.clone()),
             _ => {}
         })
         .build(app)?;
@@ -3884,6 +3915,66 @@ mod tests {
         let mut grip = held();
         grip.set_rect(rect);
         assert!(grip.catches(500, 500));
+    }
+
+    #[test]
+    fn the_balloon_and_the_menu_take_clicks_only_while_they_are_there() {
+        let rect = |x| Some(Rect { x, y: 0, width: 10, height: 10 });
+        let shown = || {
+            let mut grip = Grip::default();
+            grip.set_rect(rect(0));
+            grip.set_card(rect(100));
+            grip.set_balloon(rect(200));
+            assert!([5, 105, 205].into_iter().all(|x| grip.catches(x, 5)));
+            assert!([50, 110, 210].into_iter().all(|x| !grip.catches(x, 5)));
+            grip
+        };
+        type End = fn(&mut Grip);
+        let endings: [End; 3] = [
+            // Hidden, or the page was loaded again.
+            |g| {
+                g.set_rect(None);
+                g.set_rect(Some(Rect { x: 0, y: 0, width: 10, height: 10 }));
+            },
+            // On another monitor, before the page has told where they are now.
+            |g| {
+                g.moved((1000, 0));
+                g.moved((0, 0));
+            },
+            |g| {
+                g.set_card(None);
+                g.set_balloon(None);
+            },
+        ];
+        for end in endings {
+            let mut grip = shown();
+            end(&mut grip);
+            assert!(grip.catches(5, 5) && !grip.catches(105, 5) && !grip.catches(205, 5));
+        }
+        // The overlay is put back where it was: the page has nothing new to tell.
+        let mut grip = shown();
+        grip.moved((0, 0));
+        assert!(grip.catches(105, 5) && grip.catches(205, 5));
+        // Neither is there without the creature.
+        grip.set_rect(None);
+        grip.set_card(rect(100));
+        grip.set_balloon(rect(200));
+        assert!(!grip.catches(105, 5) && !grip.catches(205, 5));
+    }
+
+    #[test]
+    fn a_balloon_does_not_keep_the_app_busy() {
+        let rect = Some(Rect { x: 0, y: 0, width: 10, height: 10 });
+        let mut grip = Grip::default();
+        grip.set_rect(rect);
+        grip.set_balloon(rect);
+        assert!(!grip.busy(Instant::now())); // the engine knows of the alert or the hint
+    }
+
+    #[test]
+    fn the_page_knows_the_session_of_the_demo() {
+        let page = include_str!("../../src/balloon.ts");
+        assert!(page.contains(&format!("DEMO = \"{DEMO_SESSION}\"")));
     }
 
     #[test]

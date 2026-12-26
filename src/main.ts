@@ -2,6 +2,7 @@ import "./style.css";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { availableMonitors, currentMonitor, primaryMonitor } from "@tauri-apps/api/window";
+import { Balloon, putOff, sameAlert, saying, type Alert } from "./balloon";
 import { Card } from "./card";
 import { type Arrival, Crossing, LATE, PATIENCE } from "./crossing";
 import { Drag, POKE_SLOP } from "./drag";
@@ -14,6 +15,7 @@ import { latest } from "./latest";
 import { AWAKE_FOR, type Occasion, Shake, Speaker, wakeAfter } from "./lines";
 import { Train } from "./train";
 import { emptyBelow, floats, mascotUrl, pictureFor, working, type Mood } from "./mascot";
+import { bearsMenu, Menu, RightClick, type Act } from "./menu";
 import {
   away, fall, flee, offScreen, opensChute, pace, step, stroll, strollX as strollTarget, targetPose,
   SWAY, type Pose, type Screen, type Side, type Spot, type Stage,
@@ -37,7 +39,6 @@ const creature = element("creature");
 const image = element("image") as HTMLImageElement;
 const look = element("look") as HTMLImageElement;
 const flush = element("flush");
-const bubble = element("bubble");
 const sign = document.querySelector(".badge.alert")!;
 const shot = element("shot"); // carries the one-time movements
 const train = new Train(element("helpers"), element("more"));
@@ -111,20 +112,27 @@ let grabbed: Monitor | undefined; // where it was picked up
 let queue: Promise<unknown> = Promise.resolve();
 // Times each alert has knocked, so one that comes back after another stays quiet.
 const knocked = new Map<number, number>();
-let sentHitbox = "[null,null]";
+let sentHitbox = JSON.stringify({ rect: null, card: null, balloon: null });
 let wanted = "";
 const jobs = new Jobs();
 let jobTimer: number | undefined; // until the next job may show
 let audio: AudioContext | undefined;
 const card = new Card(pick, ring, draw);
 const still = new Still(openCard);
-const visit = new Visit(closeCard);
+const menu = new Menu(choose, draw);
+const balloon = new Balloon(element("bubble"), clickBalloon, snooze, draw);
+const rightClick = new RightClick();
+const visit = new Visit(() => {
+  closeCard();
+  closeMenu();
+});
 const homes = new Homes(({ home, screen }) => invoke("set_home", { home, screen }));
 // Set while the card is open: asks again what it shows.
 let listing: (() => Promise<void>) | undefined;
 // Set while the card is open because the summary was clicked: the creature stands still then, wherever
 // it is. The newest cause of an alert there was by then; until the app has told, none is too new.
 let summoned: number | undefined;
+let menuCause = 0; // of the alert on screen when the menu opened
 let pressedSummary = false; // the last press was on the summary
 let listTimer: number | undefined;
 
@@ -145,7 +153,11 @@ const place = () =>
 const hint = () => (current.visible && current.view.stage === "calm" ? current.hint : null) || "";
 /** What came up while the user was away. For a while the alert on screen says this instead. */
 const summary = () => (current.visible && current.view.stage !== "calm" ? current.summary : null) || "";
-const words = () => summary() || current.view.text || hint() || phrase;
+/** Nothing while the card or the menu has its place, and on the way to another monitor. */
+const said = () =>
+  current.visible && card.element.hidden && !menu.open && !crossing.waiting
+    ? saying(current.view, { summary: summary(), hint: hint(), phrase })
+    : undefined;
 
 /** A browser's page stands in for a monitor, with a taskbar at its foot. */
 function pageMonitor(): Monitor {
@@ -201,6 +213,7 @@ function follow(monitor: Monitor) {
   screen = next;
   if (moved && shown) return enter();
   if (changed) {
+    closeMenu();
     strollX = undefined; // that spot was measured on the old screen
     if (creature.hidden) pose = targetPose("calm", false, screen, undefined, settings.home);
     if (shown) retarget();
@@ -217,6 +230,7 @@ function cross(to: Monitor, keep: boolean) {
   crossTimer = window.setTimeout(giveUp, PATIENCE);
   document.body.classList.add("crossing");
   void invoke("cross", { screen: to.name }).catch(console.error);
+  draw(); // what cannot be seen takes no click
 }
 
 /** The window is on a monitor it was asked to go to. The creature goes on from the same spot of the
@@ -296,6 +310,7 @@ function enter() {
 function abandon() {
   still.leave();
   closeCard();
+  closeMenu();
   stopPet();
   clearTimeout(holdTimer);
   doze();
@@ -318,21 +333,19 @@ function abandon() {
 const scaled = (x: number, y: number, width: number, height: number) =>
   pixels(x, y, width, height, devicePixelRatio);
 
-/** Above the creature. Gives its rectangle, if it is up. */
-function placeCard() {
-  if (card.element.hidden) return null;
-  const { x, y, width, height } = card.place({ x: pose.x, y: pose.y - pose.size * (1 - feet) }, screen);
-  return scaled(x, y, width, height);
-}
+type Box = { x: number; y: number; width: number; height: number };
+const boxed = (box: Box | null) => box && scaled(box.x, box.y, box.width, box.height);
 
-function sendHitbox(open: ReturnType<typeof placeCard>) {
+/** Tells the app where to catch the mouse: at the creature, the open card or menu, and the balloon. */
+function sendHitbox(open: Box | null, speech: Box | null) {
   const rect = current.visible
     ? scaled(pose.x - pose.size / 2, pose.y - pose.size * (1 - feet), pose.size, pose.size * (1 - feet))
     : null;
-  const next = JSON.stringify([rect, open]);
+  const boxes = { rect, card: boxed(open), balloon: boxed(speech) };
+  const next = JSON.stringify(boxes);
   if (next === sentHitbox) return;
   sentHitbox = next;
-  if (isTauri()) void invoke("hitbox", { rect, card: open });
+  if (isTauri()) void invoke("hitbox", boxes);
 }
 
 function draw() {
@@ -341,17 +354,12 @@ function draw() {
     `translate(${pose.x - pose.size / 2}px, ${pose.y - pose.size * (1 - feet)}px)`;
   creature.style.setProperty("--tilt", `${pose.tilt}deg`);
   creature.hidden = !current.visible && arrived();
-  const text = words();
-  if (bubble.textContent !== text) bubble.textContent = text;
-  bubble.hidden = !current.visible || !text || !card.element.hidden; // the card takes its place
-  if (!bubble.hidden) {
-    const { offsetWidth: width, offsetHeight: height } = bubble;
-    const x = Math.min(Math.max(pose.x - width / 2, screen.left + 8), screen.right - width - 8);
-    const chute = underChute() || foldTimer !== undefined ? pose.size * CHUTE : 0;
-    const y = Math.max(pose.y - pose.size * (1 - feet) - chute - height - 12, screen.top + 8);
-    bubble.style.transform = `translate(${x}px, ${y}px)`;
-  }
-  sendHitbox(placeCard());
+  const top = { x: pose.x, y: pose.y - pose.size * (1 - feet) };
+  const chute = underChute() || foldTimer !== undefined ? pose.size * CHUTE : 0;
+  const balloonBox = balloon.show(said(), { x: top.x, y: top.y - chute }, screen);
+  if (menu.open) menu.show(menuState());
+  const open = menu.open ? menu : card.element.hidden ? undefined : card; // never both
+  sendHitbox(open ? open.place(top, screen) : null, balloonBox);
   company();
 }
 
@@ -490,7 +498,7 @@ function stopSway() {
 function mayStroll(): boolean {
   const { view, visible } = current;
   return visible && view.mood === "work" && view.stage === "calm" && !airborne() && !poke.active && !petted &&
-    !listing && !reducedMotion.matches;
+    !listing && !menu.open && !reducedMotion.matches;
 }
 
 /** While working it wanders a little, with no frames running between trips. */
@@ -652,7 +660,7 @@ function retarget() {
   if (crossing.waiting) return; // `goOn` does it then
   if (poke.active) return; // it stays or flees until it has calmed down
   if (staying) return draw(); // the bubble does not wait
-  if (summoned !== undefined) return draw(); // `closeCard` does it then
+  if (summoned !== undefined || menu.open) return draw(); // `closeCard` or `closeMenu` does it then
   pacing = undefined; // it goes on from the centre, if at all
   const head = peeking ? headOut() : undefined;
   if (!head) endPeek();
@@ -715,8 +723,9 @@ async function showImage() {
   draw();
 }
 
-/** Whether it may chat: an alert, the hint and a mute come first. */
-const maySpeak = () => current.visible && current.view.stage === "calm" && !hint() && !current.muted;
+/** Whether it may chat: an alert, the hint, the menu and a mute come first. */
+const maySpeak = () =>
+  current.visible && current.view.stage === "calm" && !hint() && !menu.open && !current.muted;
 
 /** `flying`: about a throw, so it stays until that is over, too. */
 function say(text: string | undefined, { flying = false, time = PHRASE_FOR } = {}) {
@@ -841,24 +850,30 @@ function told() {
   if (isTauri()) void invoke("summarized").catch(console.error);
 }
 
-/** The summary was clicked: opens the card where the creature is, and leaves the alert as it is. */
-function summon() {
-  if (listing || !current.visible || hint() || holding !== undefined || airborne()) return;
+/** Stops it where it is: it must not walk away from under the hand. */
+function freeze() {
   endPeek();
   stopShot();
-  summoned = Infinity;
-  // It must not walk away from under the hand.
   halt();
   if (frame !== undefined) cancelAnimationFrame(frame);
   frame = undefined;
+  clearTimeout(fadeTimer);
+  fading = false;
   pacing = undefined;
-  creature.classList.remove("moving");
+  creature.classList.remove("moving", "faded");
+}
+
+/** The summary was clicked: opens the card where the creature is, and leaves the alert as it is. */
+function summon() {
+  if (listing || !current.visible || hint() || holding !== undefined || airborne()) return;
+  summoned = Infinity;
+  freeze();
   list();
 }
 
 /** The hand has rested: opens the card, unless something else is going on. */
 function openCard() {
-  if (listing || !cardFits() || holding !== undefined || airborne() || fleeing || poke.active || petted || peeking) return;
+  if (listing || menu.open || !cardFits() || holding !== undefined || airborne() || fleeing || poke.active || petted || peeking) return;
   // A stroll ends under the hand; any other walk goes on.
   if (!strolling && !arrived()) return;
   if (!creature.matches(":hover")) return; // it went, or the creature did
@@ -901,14 +916,61 @@ function closeCard() {
   scheduleStroll();
 }
 
-/** The pointer is on the creature or the card. While it holds the creature it may be anywhere. */
+const menuState = () => ({ alert: putOff(current.view), muted: !!current.muted });
+
+/** The creature was clicked with the right button: opens the menu there, or closes it. */
+function toggleMenu() {
+  if (menu.open) return closeMenu();
+  if (!shown || !current.visible || holding !== undefined || airborne()) return;
+  closeCard();
+  stopPet();
+  calmDown();
+  freeze();
+  doze();
+  hush(); // what must not get lost is said when the menu closes
+  menuCause = current.view.cause;
+  menu.show(menuState());
+  visit.opened();
+  draw();
+  scheduleStroll();
+}
+
+function closeMenu() {
+  if (!menu.open) return;
+  visit.closed();
+  menu.hide();
+  retarget();
+  draw();
+  sayOwed();
+  scheduleStroll();
+}
+
+/** A row of the menu was clicked. */
+function choose(act: Act, alert: Alert | undefined) {
+  const command: Record<Act, () => Promise<unknown> | undefined> = {
+    snooze: () => alert && invoke("snooze", alert),
+    settings: () => invoke(hint() ? "meet" : "open_settings"),
+    mute5: () => invoke("mute", { mute: { for: 5 } }),
+    mute30: () => invoke("mute", { mute: { for: 30 } }),
+    hide: () => invoke("mute", { mute: "hide" }),
+    unmute: () => invoke("mute", { mute: "end" }),
+    quit: () => invoke("quit"),
+  };
+  if (isTauri()) void command[act]()?.catch(console.error);
+  // The alert is about to go: no knock that has waited for the menu to close.
+  const over = act === "snooze" ? sameAlert(alert, putOff(current.view)) : act !== "settings";
+  if (over) knocked.set(current.view.alert, 2);
+  closeMenu();
+}
+
+/** The pointer is on the creature, the card or the menu. While it holds the creature it may be anywhere. */
 function keepCard(event: PointerEvent) {
   if (holding === undefined) visit.here(event.timeStamp);
 }
 
 /** The pointer has left one of them. */
 function leaveCard({ timeStamp }: { timeStamp: number }) {
-  visit.left(timeStamp, listing !== undefined);
+  visit.left(timeStamp, listing !== undefined || menu.open);
 }
 
 /** A row was clicked. */
@@ -931,15 +993,29 @@ function sessionCard() {
   creature.addEventListener("pointerdown", (event) => {
     still.spent(event.clientX, event.clientY);
     visit.here(event.timeStamp);
+    if (event.button === 2) return; // `toggleMenu` closes it
     closeCard();
+    closeMenu();
   });
   // A click on a row leaves the hand where it is.
   card.element.addEventListener("pointerdown", (event) => still.spent(event.clientX, event.clientY));
-  for (const element of [creature, card.element]) {
+  for (const element of [creature, card.element, menu.element]) {
     element.addEventListener("pointerenter", keepCard);
     element.addEventListener("pointermove", keepCard);
     element.addEventListener("pointerleave", leaveCard);
   }
+}
+
+function rightClicks() {
+  // `pointerdown` does not tell of a second button.
+  creature.addEventListener("mousedown", (event) =>
+    rightClick.down(event.button, event.buttons, holding !== undefined));
+  creature.addEventListener("contextmenu", () => {
+    if (rightClick.up(holding !== undefined)) toggleMenu();
+  });
+  menu.element.addEventListener("contextmenu", closeMenu);
+  // The browser's own menu never opens.
+  addEventListener("contextmenu", (event) => event.preventDefault());
 }
 
 /** A stroke of petting: it starts, or lasts a little longer. */
@@ -977,7 +1053,7 @@ function stopPet() {
 function petting() {
   creature.addEventListener("pointermove", (event) => {
     // Only a hand with no button down strokes it, and only while nothing is up.
-    if (event.buttons || holding !== undefined || airborne() || !current.visible || current.view.stage !== "calm") return pet.leave();
+    if (event.buttons || holding !== undefined || airborne() || menu.open || !current.visible || current.view.stage !== "calm") return pet.leave();
     if (pet.move(event.clientX, performance.now())) stroked();
   });
   creature.addEventListener("pointerleave", () => pet.leave());
@@ -1251,6 +1327,7 @@ function show(payload: Payload) {
   else if (hinted) settle();
   else doze();
   if (!cardFits()) closeCard();
+  if (!bearsMenu(payload.visible, view, menuCause)) closeMenu();
   if (!card.element.hidden) told();
   if (anchor?.alert !== view.alert || !away(view.stage)) anchor = undefined;
   if (away(view.stage)) strollX = undefined; // it returns home, not to its last stroll
@@ -1265,7 +1342,6 @@ function show(payload: Payload) {
     strollTimer = undefined;
     strolling = false;
   }
-  bubble.textContent = words();
   sign.textContent = view.question ? "?" : "!";
   if (moves.length) play(moves);
   // The face changes mid-flip.
@@ -1319,28 +1395,47 @@ function devKeys() {
   });
 }
 
+/** Goes to the session of an alert, which that ends. */
+function answer(session: string | null) {
+  if (endPeek() || stopShot()) retarget();
+  if (interrupt()) retarget();
+  if (isTauri() && session !== null) void invoke("clicked", { session });
+}
+
+/** The first hint was clicked. */
+function meet() {
+  if (isTauri()) void invoke("meet");
+}
+
+/** A click on the balloon does what one on the creature does. */
+function clickBalloon(on: "card" | "settings" | Alert) {
+  if (on === "settings") return meet();
+  if (on !== "card") return answer(on.session);
+  visit.here(performance.now()); // the card comes up under the pointer
+  summon();
+}
+
+function snooze(alert: Alert) {
+  if (isTauri()) void invoke("snooze", alert).catch(console.error);
+}
+
 async function start() {
   // The app outlives a reload and would keep the old page's rectangle.
   if (isTauri()) await invoke("hitbox", { rect: null });
   dragging();
   petting();
   sessionCard();
+  rightClicks();
   creature.addEventListener("click", () => {
     if (!drag.clicks || crossing.waiting) return;
     if (pressedSummary) return summon(); // for no session, even if the summary has gone since
     // Holding it until it spoke is no click, unless an alert is up.
     if (poke.spoke && current.view.stage === "calm" && current.visible) return;
-    if (hint()) {
-      if (isTauri()) void invoke("meet");
-      return; // no poke, and not for a session
-    }
-    if (endPeek() || stopShot()) retarget();
+    if (hint()) return meet(); // no poke, and not for a session
     const { session, stage } = current.view;
-    if (stage === "calm" && current.visible) {
-      if (!poked()) return; // only the first of a series goes to the session
-    } else {
-      if (interrupt()) retarget();
-    }
+    if (stage !== "calm" || !current.visible) return answer(session);
+    if (endPeek() || stopShot()) retarget();
+    if (!poked()) return; // only the first of a series goes to the session
     if (isTauri() && session !== null) void invoke("clicked", { session });
   });
   creature.addEventListener("animationend", (event) => {
@@ -1360,9 +1455,10 @@ async function start() {
       }).catch(console.error);
     });
     await listen("screen", () => (queue = queue.then(() => lookout.changed())));
-    // The cursor left the creature and the card; the window no longer hears of it.
+    // The cursor left all that takes clicks; the window no longer hears of it.
     await listen("left", () => {
       still.leave();
+      balloon.release();
       leaveCard({ timeStamp: performance.now() });
     });
     await listen<Payload>("view", (event) => {

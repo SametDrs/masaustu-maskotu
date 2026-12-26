@@ -94,7 +94,13 @@ body.crossing { opacity: 0; }
 #bubble { position: absolute; left: 0; top: 0; box-sizing: border-box; width: max-content; max-width: min(360px, 90vw);
   padding: 8px 14px; border: 2px solid #2b2a33; border-radius: 14px; background: #fff; color: #2b2a33;
   box-shadow: 0 0 0 2px #fff, 0 4px 14px rgb(0 0 0 / 0.35); font: 600 15px/1.35 "Segoe UI", sans-serif;
-  overflow-wrap: anywhere; pointer-events: none; }
+  overflow-wrap: anywhere; pointer-events: none; user-select: none; display: flex; gap: 10px; align-items: center; }
+/* A click on it does something. */
+#bubble.useful { pointer-events: auto; cursor: pointer; }
+#bubble span { min-width: 0; }
+#bubble button { flex: none; margin-right: -6px; padding: 3px 8px; border: 0; border-radius: 8px; background: #ece9f5;
+  color: inherit; font: 600 13px/1.35 "Segoe UI", sans-serif; cursor: pointer; }
+#bubble button:hover { background: #dcd7ec; }
 
 /* Above the mascot, never clicked. */
 .confetti { position: absolute; width: 0; height: 0; z-index: 2; pointer-events: none; }

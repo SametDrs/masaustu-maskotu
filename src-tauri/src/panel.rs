@@ -178,6 +178,12 @@ pub fn meet(app: AppHandle, link: State<'_, Link>) {
     open(app);
 }
 
+/// The row of the menu was clicked. The same as that of the tray.
+#[tauri::command]
+pub fn open_settings(app: AppHandle) {
+    open(app);
+}
+
 /// Where the creature was dropped, and on which monitor: `None` for the primary.
 #[tauri::command(async)]
 pub fn set_home(app: AppHandle, home: Home, screen: Option<String>) -> Result<(), String> {

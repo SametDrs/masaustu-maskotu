@@ -111,3 +111,13 @@ Samet'in isteğiyle elle denenmeden yayımlandı. Testler ve iki bağımsız inc
 ## 0.8.0: ekran paylaşımında gizlenme (2026-12-26, Tauri 2.13.1)
 - Maskotunkiyle aynı bayraklı pencerede `set_content_protected` GDI, DXGI ve WGC ekran yakalamalarında pencereyi siyah dikdörtgen bırakmadan gizledi; çalışırken açıp kapatmak da işledi. Tauri reddi bildirmiyor, sonuç `GetWindowDisplayAffinity` ile okunmalı.
 - Denenmeyenler: Discord ve OBS'in kendisi, gerçek ekrandaki görünüş.
+
+## 0.8.0: elle deneme (2026-12-26)
+Samet geliştirme derlemesinde dört adımda denedi ve her adım için "4 madde de çalışıyor" dedi. Maddeler tek tek raporlanmadı.
+
+- 1. adımda sorulanlar: video oynarken sağ tık menüsü ve videonun odağı, **5 dakika sustur** ile **Susturmayı bitir**, **Ben açana kadar gizle** ve tepsiden geri getirme, menünün kapanması ve altına tıklama.
+- 2. adımda sorulanlar: **3 dk sonra** düğmesi, balon yazısına tıklama, balonun yanına tıklama, oturum kartı ve adların sığması.
+- 3. adımda sorulanlar: arka planda komut sürerken "bitti", **Ayarlar**'ın parlamadan açılması, ekran görüntüsünde gizlenme, fırlatma rekoru.
+- 4. adımda sorulanlar: sürüklerken sağ tuş, varsa ikinci monitörde menü, varsa agy oturumu, **Çık**. İkinci monitör ve agy'nin gerçekten denenip denenmediği ayrıca söylenmedi.
+- Denemede bulundu: oturumun arka planında `npm run tauri dev` çalışırken hiç "bitti" denmiyordu. `aaf7292` ile düzeltildi; `background_tasks` içindeki tür adları Claude Code'un hook belgesinden (`shell`, `monitor`, `subagent`).
+- Denenmeyenler: kurulu sürümde `/rename` adı, gerçek uyku ve uyanma, 0.7.0'dan otomatik güncelleme, Discord ve OBS.

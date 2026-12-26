@@ -12,6 +12,7 @@ Claude Code (deneysel olarak Antigravity de) onay beklediğinde ya da işi bitir
 - 0.5.0 planı: `docs/superpowers/plans/2026-12-26-surum-0.5.0.md`
 - 0.6.0 planı: `docs/superpowers/plans/2026-12-26-surum-0.6.0.md`
 - 0.7.0 planı: `docs/superpowers/plans/2026-12-26-surum-0.7.0.md`
+- 0.8.0 planı: `docs/superpowers/plans/2026-12-26-surum-0.8.0.md`
 - Deneme sonuçları: `docs/denemeler.md`
 
 Davranış değişirse önce tasarımı güncelle. Ana kaynak Claude Code'dur (CLI ve masaüstü); agy kaynağı deneyseldir ve Claude Code'un davranışını değiştirmez.

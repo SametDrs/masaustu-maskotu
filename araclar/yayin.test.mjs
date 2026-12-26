@@ -67,7 +67,7 @@ test("the_manifest_names_the_package_of_its_own_release", () => {
     pub_date: "2027-01-02T03:04:05.000Z",
     platforms: {
       "windows-x86_64": {
-        url: "https://github.com/SametDrs/masaustu-yaratigi/releases/download/v1.2.3/masaustu-yaratigi-setup.exe",
+        url: "https://github.com/SametDrs/masaustu-maskotu/releases/download/v1.2.3/masaustu-yaratigi-setup.exe",
         signature,
       },
     },

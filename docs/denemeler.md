@@ -89,3 +89,4 @@ Samet geliştirme derlemesinde iki adımda elle denedi ve "çalışıyor" dedi. 
 - 2. adımda sorulanlar: kilit açılınca özet, özetten açılan kart ve satıra tıklama, dönüşte karşılama repliği, uzun işte konfeti (yalnızca denk gelirse).
 - v0.6.0 yayımlandıktan sonra kurulu 0.5.0 kendini güncelledi (kurulu sürüm kaydı 0.6.0, görünen ad "Masaüstü Maskotu"). Samet görünürde bir sorun görmedi.
 - Warp'ta karta tıklayınca sekme değişmiyor; bu sürümde beklenen durum.
+- Depo adı `masaustu-maskotu` oldu. Eski adresteki `latest.json` ve paket yönlendirmeyle aynı içerikle indi (`curl`). Yayındaki sürümler eski adrese bakıyor: bu hesapta `masaustu-yaratigi` adıyla yeni depo açılırsa yönlendirme biter ve güncelleme alamazlar.

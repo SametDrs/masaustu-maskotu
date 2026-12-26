@@ -1,6 +1,6 @@
 //! Connects the hook server, the state machine, the video and the overlay window.
 
-use crate::absence::{Absence, Summary, AWAY};
+use crate::absence::{self, Absence, Summary, AWAY};
 use crate::agy;
 use crate::event::{Agent, Event, Kind};
 use crate::hotkey::Hotkey;
@@ -16,6 +16,7 @@ use crate::server::{self, Heard};
 use crate::settings::{Settings, Store};
 use crate::state::{Listed, Mood, Running, Stage, State, View, Worked};
 use crate::surroundings;
+use crate::tab::{self, Goal, Pane};
 use crate::tool::Job;
 use crate::update;
 use crate::window::{self, Life};
@@ -397,6 +398,8 @@ struct Terminal {
     /// Creation time of the process, if known.
     created: Option<u64>,
     window: Option<isize>,
+    /// Where Warp shows it, if it said so. Only in memory.
+    pane: Option<Pane>,
     /// The foreground window when the last prompt was submitted, or 0.
     front: isize,
     /// When the last lookup was asked for.
@@ -444,6 +447,8 @@ pub struct Engine<D: Desktop> {
     view: View,
     pauses: Pauses,
     way_back: Option<WayBack>,
+    /// The session the last click leads to, until `goal` is asked for it.
+    goal: Option<Goal>,
     /// The window in front, and since when.
     front: (isize, Instant),
     /// Whether an unanswered request pauses the video.
@@ -547,6 +552,7 @@ impl<D: Desktop> Engine<D> {
             lookups: 0,
             pauses: Pauses::default(),
             way_back: None,
+            goal: None,
             front: (0, now),
             raised: (view.stage, view.alert),
             view,
@@ -662,6 +668,13 @@ impl<D: Desktop> Engine<D> {
         terminal.pending = true;
         terminal.asked = Some(now);
         Some((session, pid))
+    }
+
+    /// Where Warp shows the session, as an event of that process said.
+    pub fn pane(&mut self, session: &str, pid: u32, pane: Pane) {
+        if let Some(terminal) = self.terminals.get_mut(session).filter(|t| t.pid == pid) {
+            terminal.pane = Some(pane);
+        }
     }
 
     /// The windows a lookup should choose first, if they belong to the session's process.
@@ -1129,7 +1142,34 @@ impl<D: Desktop> Engine<D> {
         if !self.muted() || window.is_some() {
             self.state.seen(session);
         }
+        let terminal = self.terminals.get(session).filter(|_| window.is_some());
+        self.goal = terminal.map(|t| Goal {
+            session: session.into(),
+            pid: t.pid,
+            created: t.created,
+            pane: t.pane.clone(),
+        });
         window
+    }
+
+    /// The session that the window belongs to which `clicked` or `shortcut` has just returned. `None`
+    /// for the way back.
+    pub fn goal(&mut self) -> Option<Goal> {
+        self.goal.take()
+    }
+
+    /// What to say when the window of the session came forward, but perhaps not its tab. Nothing over
+    /// an alert, or while muted.
+    pub fn look(&self, session: &str, now: Instant) -> Option<String> {
+        let busy = self.view.stage != Stage::Calm || self.demo.is_some() || self.locked.is_some();
+        if busy || self.muted() {
+            return None;
+        }
+        let row = self.state.list(now).into_iter().find(|row| row.session == session)?;
+        Some(match absence::short(&row.project) {
+            name if name.is_empty() => "Oturumun sekmesine bak".into(),
+            name => format!("{name} sekmesine bak"),
+        })
     }
 
     /// The bell of the session was clicked. Whatever its next level is, the video no longer stays
@@ -1398,7 +1438,7 @@ enum Message {
     Settings(Settings),
     Demo,
     Mute(Option<Duration>),
-    Event(Event, Option<u32>),
+    Event(Event, Option<u32>, Option<Pane>),
     Window(String, u64, Option<isize>),
     Ready,
     Lack(Lack),
@@ -1407,6 +1447,8 @@ enum Message {
     /// The hint was clicked.
     Met,
     Clicked(String),
+    /// The window of that session is in front, and the user has to look for the tab.
+    Look(String),
     /// The bell of that session was clicked on the card.
     Bell(String),
     /// The summary was read.
@@ -1680,12 +1722,16 @@ fn remember_meeting(app: AppHandle) {
     });
 }
 
-/// Brings a session's window forward.
-fn bring(target: Option<isize>) {
-    if let Some(target) = target {
-        // Restoring a hung window can block.
-        std::thread::spawn(move || window::focus(target));
-    }
+/// Brings a window forward, and if it is that of a session, its tab.
+fn bring(target: Option<isize>, goal: Option<Goal>, engine: &Sender<Message>) {
+    let Some(target) = target else { return };
+    let (turn, engine) = (tab::turn(), engine.clone());
+    // Restoring a hung window can block, and so can its tabs.
+    std::thread::spawn(move || match goal {
+        None => drop(window::focus(target)),
+        Some(goal) if tab::bring(target, &goal, turn) => drop(engine.send(Message::Look(goal.session))),
+        Some(_) => {}
+    });
 }
 
 /// What a tick changes on the screen. Only for the UI thread.
@@ -1785,8 +1831,13 @@ fn run_engine(overlay: Overlay, tray: Tray, rx: Receiver<Message>, tx: Sender<Me
     };
     loop {
         match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
-            Ok(Message::Event(event, pid)) => {
-                if let Some((session, pid)) = engine.event(event, pid, Instant::now()) {
+            Ok(Message::Event(event, pid, pane)) => {
+                let about = event.session.clone();
+                let lookup = engine.event(event, pid, Instant::now());
+                if let Some((pid, pane)) = pid.zip(pane) {
+                    engine.pane(&about, pid, pane);
+                }
+                if let Some((session, pid)) = lookup {
                     let prefer = engine.preferred(&session);
                     let number = engine.lookup(&session);
                     let _ = lookups.send(Lookup { session, pid, number, prefer });
@@ -1820,8 +1871,15 @@ fn run_engine(overlay: Overlay, tray: Tray, rx: Receiver<Message>, tx: Sender<Me
                 due = Instant::now();
             }
             Ok(Message::Clicked(session)) => {
-                bring(engine.clicked(&session, Instant::now()));
+                bring(engine.clicked(&session, Instant::now()), engine.goal(), &tx);
                 due = Instant::now();
+            }
+            Ok(Message::Look(session)) => {
+                if let Some(text) = engine.look(&session, Instant::now()) {
+                    let page = overlay.window.clone();
+                    // Posted like the views, so it comes after that of the click.
+                    let _ = app.run_on_main_thread(move || drop(page.emit("look", text)));
+                }
             }
             Ok(Message::Bell(session)) => {
                 engine.bell(&session, Instant::now());
@@ -1844,7 +1902,7 @@ fn run_engine(overlay: Overlay, tray: Tray, rx: Receiver<Message>, tx: Sender<Me
                 }
             }
             Ok(Message::Shortcut) => {
-                bring(engine.shortcut(Instant::now()));
+                bring(engine.shortcut(Instant::now()), engine.goal(), &tx);
                 due = Instant::now();
             }
             Ok(Message::Lock(on)) => {
@@ -2029,8 +2087,8 @@ fn listen(app: AppHandle, engine: Sender<Message>, heard: Arc<Heard>) {
     let port = port();
     let (tx, mut rx) = tokio::sync::mpsc::channel(256);
     tauri::async_runtime::spawn(async move {
-        while let Some((event, pid)) = rx.recv().await {
-            let _ = engine.send(Message::Event(event, pid));
+        while let Some((event, pid, pane)) = rx.recv().await {
+            let _ = engine.send(Message::Event(event, pid, pane));
         }
     });
     tauri::async_runtime::spawn(async move {
@@ -3047,6 +3105,71 @@ mod tests {
         assert_eq!(e.clicked("a", t), Some(10));
         e.tick(t);
         assert_eq!((e.view.session.as_deref(), e.view.stage), (Some("b"), Stage::Bubble));
+    }
+
+    #[test]
+    fn a_click_and_the_shortcut_name_the_session_of_the_window_and_the_way_back_none() {
+        let t = Instant::now();
+        let (mut e, fake) = engine(&[("a", 1, 10), ("b", 2, 10)], t);
+        let pane = |c: char| Pane::parse(&format!("warp://session/{}", c.to_string().repeat(32))).unwrap();
+        e.pane("a", 1, pane('a'));
+        e.pane("a", 9, pane('b')); // not its process
+        e.pane("c", 1, pane('c')); // no such session
+        fake.owners.borrow_mut().insert(50, 5);
+        fake.front.set(50);
+        e.ready();
+        e.tick(t);
+        assert!(e.goal().is_none());
+        assert_eq!(e.shortcut(t), Some(10));
+        let goal = e.goal().unwrap();
+        assert_eq!((goal.session.as_str(), goal.pid, goal.created), ("a", 1, Some(1)));
+        assert_eq!(goal.pane, Some(pane('a')));
+        assert!(e.goal().is_none());
+        assert_eq!(e.clicked("b", t), Some(10));
+        let goal = e.goal().unwrap();
+        assert_eq!((goal.session.as_str(), goal.pid, goal.pane), ("b", 2, None));
+        e.tick(t);
+        assert_eq!(e.shortcut(t), Some(50));
+        assert!(e.goal().is_none());
+        // Resumed in another process, it is somewhere else.
+        e.event(event("a", waiting()), Some(3), t);
+        found(&mut e, "a", Some(10));
+        assert_eq!(e.clicked("a", t), Some(10));
+        assert_eq!(e.goal().unwrap().pane, None);
+        fake.dead.borrow_mut().push(10);
+        assert_eq!(e.clicked("a", t), None);
+        assert!(e.goal().is_none());
+    }
+
+    #[test]
+    fn the_tab_to_look_for_is_named_only_while_nothing_else_is_up() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[("a", 1, 10), ("b", 2, 20)], t);
+        e.ready();
+        e.tick(t);
+        e.clicked("a", t);
+        e.tick(t);
+        assert_eq!(e.look("a", t), None); // the alert of the other one
+        e.clicked("b", t);
+        assert_eq!(e.look("b", t), None); // the page still shows it
+        e.tick(t);
+        assert_eq!(e.look("b", t).as_deref(), Some("p sekmesine bak"));
+        assert_eq!(e.look("c", t), None);
+        e.demo(t);
+        assert_eq!(e.look("b", t), None);
+        e.clicked("b", t);
+        e.mute(Some(ms(1000)), t);
+        assert_eq!(e.look("b", t), None);
+        e.mute(None, t);
+        e.lock(true, t);
+        assert_eq!(e.look("b", t), None);
+        e.lock(false, t);
+        for (project, text) in [("", "Oturumun sekmesine bak".to_owned()), (&"ş".repeat(99), format!("{}… sekmesine bak", "ş".repeat(23)))] {
+            e.event(Event { project: project.into(), ..event("n", Kind::Working) }, Some(3), t);
+            e.tick(t);
+            assert_eq!(e.look("n", t), Some(text));
+            e.event(event("n", Kind::Closed), Some(3), t);
+        }
     }
 
     #[test]

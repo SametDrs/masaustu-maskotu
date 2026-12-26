@@ -2,6 +2,7 @@
 
 use crate::event::{parse_agy, parse_claude, Agent, Event};
 use crate::relay;
+use crate::tab::Pane;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
@@ -25,11 +26,15 @@ use windows::Win32::Networking::WinSock::AF_INET;
 pub const PORT: u16 = 47831;
 /// Names the process of Claude Code when `relay.rs` speaks for it.
 pub const PID_HEADER: &str = "Yaratik-Pid";
+/// Names the pane of Warp it runs in, only beside the process.
+pub const PANE_HEADER: &str = "Yaratik-Bolme";
 /// `PostToolUse` repeats the input and can add the whole edited file. Losing one leaves its session
 /// waiting, so the limit is far above any real body.
 const BODY_LIMIT: usize = 64 * 1024 * 1024;
 
-type Sender = mpsc::Sender<(Event, Option<u32>)>;
+/// An event, its process, and where Warp shows it.
+pub type Report = (Event, Option<u32>, Option<Pane>);
+type Sender = mpsc::Sender<Report>;
 type Shared = (Sender, u16, Arc<Heard>);
 
 /// When each source was last heard from. Only the time, and only in memory. Atomic, so that noting
@@ -113,20 +118,22 @@ async fn claude(
 ) -> Response {
     if let Some(event) = body.ok().and_then(|body| parse_claude(&body)) {
         // Looked up before replying, while the client's socket surely exists.
-        let pid = match headers.get(PID_HEADER) {
-            None => client_pid(peer.port(), port),
+        let (pid, pane) = match headers.get(PID_HEADER) {
+            None => (client_pid(peer.port(), port), None),
             Some(told) => {
                 let told = told.to_str().ok().and_then(|pid| pid.parse().ok());
                 let Some(pid) = told else { return passive() };
                 if !speaks_for(pid, peer.port(), port).await {
                     return passive();
                 }
-                Some(pid)
+                // Any process here can send one, so it is not taken as it comes.
+                let pane = headers.get(PANE_HEADER).and_then(|pane| Pane::parse(pane.to_str().ok()?));
+                (Some(pid), pane)
             }
         };
         heard.note(Agent::Claude);
         // A full channel drops the event: the hook must never wait for us.
-        let _ = tx.try_send((event, pid));
+        let _ = tx.try_send((event, pid, pane));
     }
     passive()
 }
@@ -141,7 +148,7 @@ async fn agy(
     if let Some((event, pid)) = body.ok().and_then(|body| parse_agy(&body)) {
         if speaks_for(pid, peer.port(), port).await {
             heard.note(Agent::Agy);
-            let _ = tx.try_send((event, Some(pid)));
+            let _ = tx.try_send((event, Some(pid), None));
         }
     }
     passive()
@@ -217,7 +224,7 @@ mod tests {
 
     const VALID: &str = r#"{"session_id":"s","cwd":"C:\\x\\sbypass","hook_event_name":"UserPromptSubmit"}"#;
 
-    type Events = mpsc::Receiver<(Event, Option<u32>)>;
+    type Events = mpsc::Receiver<Report>;
 
     /// A server on a free port, so a running app or spike listener is never disturbed.
     fn start(capacity: usize) -> (Runtime, u16, Events) {
@@ -260,7 +267,7 @@ mod tests {
         let (_runtime, port, mut rx) = start(4);
         for host in [format!("127.0.0.1:{port}"), format!("localhost:{port}")] {
             assert_eq!(post(port, &host, "", VALID), (200, "{}".into()));
-            let (event, pid) = rx.try_recv().expect("event is queued before the reply");
+            let (event, pid, _) = rx.try_recv().expect("event is queued before the reply");
             assert_eq!(event.kind, Kind::Working);
             assert_eq!(event.project, "sbypass");
             assert_eq!(pid, Some(std::process::id()));
@@ -280,7 +287,7 @@ mod tests {
         let agy = relay::starter();
         let body = from_agy(agy);
         assert_eq!(post_to("agy", port, &host, "", &body), (200, "{}".into()));
-        let (event, pid) = rx.try_recv().unwrap();
+        let (event, pid, _) = rx.try_recv().unwrap();
         assert_eq!((event.kind, event.session.as_str(), pid), (Kind::Working, "agy:c", Some(agy)));
         // Without it the event is dropped, not given that of the sender. The same goes for a process
         // that did not start the sender.
@@ -305,6 +312,27 @@ mod tests {
             assert_eq!(from(wrong), (200, "{}".into()));
             assert!(rx.try_recv().is_err(), "{wrong}");
         }
+    }
+
+    #[test]
+    fn a_pane_of_warp_is_checked_before_it_is_believed() {
+        let (_runtime, port, mut rx) = start(4);
+        let host = format!("127.0.0.1:{port}");
+        let about = format!("{PID_HEADER}: {}\r\n", relay::starter());
+        let mut from = |headers: &str| {
+            assert_eq!(post(port, &host, headers, VALID), (200, "{}".into()));
+            rx.try_recv().unwrap().2
+        };
+        let address = format!("warp://session/{}", "0a".repeat(16));
+        let header = format!("{PANE_HEADER}: {address}\r\n");
+        assert_eq!(from(&format!("{about}{header}")), Pane::parse(&address));
+        // The event counts without it.
+        for wrong in ["file:///C:/x.exe", "warp://action/new_tab", "warp://session/x", &format!("{address}0"), "ş", ""] {
+            assert_eq!(from(&format!("{about}{PANE_HEADER}: {wrong}\r\n")), None, "{wrong}");
+        }
+        // Not without the process it belongs to.
+        assert_eq!(from(&header), None);
+        assert_eq!(from(&about), None);
     }
 
     /// Which of Claude and agy was heard from.

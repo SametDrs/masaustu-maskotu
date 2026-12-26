@@ -5,7 +5,8 @@
 //! could call the app itself, but would then report an error at every hook while the app is closed.
 
 use crate::window::{self, Life};
-use crate::server::PID_HEADER;
+use crate::server::{PANE_HEADER, PID_HEADER};
+use crate::tab::Pane;
 use crate::{app, launch};
 use serde_json::{json, Deserializer, Value};
 use std::collections::{HashMap, HashSet};
@@ -183,6 +184,12 @@ pub fn started(pid: u32, child: u32) -> bool {
     processes().is_ok_and(|list| above(child, &list, created).any(|(above, _)| above == pid))
 }
 
+/// The processes above `pid` with their programs, the nearest first, as far as that is certain.
+pub fn ancestry(pid: u32) -> Vec<(u32, String)> {
+    let list = processes().unwrap_or_default();
+    above(pid, &list, created).map(|(pid, exe)| (pid, exe.to_owned())).collect()
+}
+
 /// The sessions that already run in a terminal, whoever knows of them.
 pub fn sessions() -> Vec<u32> {
     processes().map(|list| pick_sessions(&list, created)).unwrap_or_default()
@@ -258,6 +265,12 @@ fn processes() -> windows::core::Result<Processes> {
     Ok(list)
 }
 
+/// The headers that tell of whom a report is, and where Warp shows it. We inherit that from Claude Code.
+fn about(pid: u32, pane: Option<Pane>) -> String {
+    let pane = pane.map(|pane| format!("{PANE_HEADER}: {}\r\n", pane.address())).unwrap_or_default();
+    format!("{PID_HEADER}: {pid}\r\n{pane}")
+}
+
 /// `pid`: the process that the report is about, if the body does not say.
 fn post(port: u16, path: &str, pid: Option<u32>, body: &str) -> io::Result<()> {
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
@@ -265,7 +278,7 @@ fn post(port: u16, path: &str, pid: Option<u32>, body: &str) -> io::Result<()> {
     // A hung app must not hold up whoever waits for us.
     stream.set_read_timeout(Some(TIME))?;
     let length = body.len();
-    let about = pid.map(|pid| format!("{PID_HEADER}: {pid}\r\n")).unwrap_or_default();
+    let about = pid.map(|pid| about(pid, Pane::inherited())).unwrap_or_default();
     let request = format!(
         "POST /{path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{about}Content-Type: application/json\r\n\
          Content-Length: {length}\r\nConnection: close\r\n\r\n{body}"
@@ -479,6 +492,23 @@ mod tests {
     #[test]
     fn own_process_has_a_parent() {
         assert!(processes().unwrap().contains_key(&std::process::id()));
+    }
+
+    #[test]
+    fn the_pane_of_warp_is_named_beside_the_process() {
+        let address = format!("warp://session/{}", "0a".repeat(16));
+        let expected = format!("Yaratik-Pid: 7\r\nYaratik-Bolme: {address}\r\n");
+        assert_eq!(about(7, Pane::parse(&address)), expected);
+        assert_eq!(about(7, None), "Yaratik-Pid: 7\r\n");
+    }
+
+    #[test]
+    fn the_processes_above_are_listed_from_the_nearest() {
+        let own = std::process::id();
+        let above = ancestry(own);
+        assert_eq!(above[0].0, starter());
+        assert!(above.iter().all(|(pid, exe)| *pid != own && !exe.is_empty()));
+        assert!(ancestry(u32::MAX - 3).is_empty());
     }
 
     #[test]

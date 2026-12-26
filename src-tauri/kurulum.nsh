@@ -47,8 +47,15 @@
   ${If} $UpdateMode <> 1
     MessageBox MB_YESNO|MB_ICONQUESTION "Maskot, Claude Code onay beklerken ve işi bitince seni uyarabilsin diye Claude ayarlarına hook eklensin mi?$\r$\n$\r$\nÖnce ayar dosyanın yedeği alınır, mevcut hook'ların korunur. Sonradan Ayarlar > Claude bağlantısı bölümünden kaldırabilirsin." /SD IDNO IDNO hook_bitti
     ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --hook-kur' $0
-    ${If} $0 <> 0
+    ; Kodlar install.rs içindeki Left ile aynı.
+    ${If} $0 == 1
       MessageBox MB_OK|MB_ICONEXCLAMATION "Hook'lar eklenemedi, ayar dosyana dokunulmadı. Uygulamayı açıp Ayarlar > Claude bağlantısı bölümünden yeniden dene." /SD IDOK
+    ${ElseIf} $0 == 2
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Hook'lar eklenemedi, hiçbir ayar dosyası değişmedi. Kullanıcı klasöründeki .claude\settings.json içinde eski, güvenli olmayan hook'lar duruyor. Uygulamayı açıp Ayarlar > Claude bağlantısı bölümünden yeniden dene." /SD IDOK
+    ${ElseIf} $0 == 3
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Hook'lar CLAUDE_CONFIG_DIR klasöründeki settings.json dosyasına eklendi. Kullanıcı klasöründeki .claude\settings.json değiştirilemedi, içinde eski, güvenli olmayan hook'lar duruyor. Uygulamayı açıp Ayarlar > Claude bağlantısı bölümünden Yeniden kur'a bas." /SD IDOK
+    ${ElseIf} $0 != 0
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Hook'ların eklenmesi tamamlanamadı. Uygulamayı açıp Ayarlar > Claude bağlantısı bölümünden durumuna bak." /SD IDOK
     ${EndIf}
     hook_bitti:
   ${EndIf}

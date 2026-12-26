@@ -10,6 +10,7 @@ import { clean, type Occasion } from "./lines";
 import { mascotUrl, Persistent, standIn, type Mascot } from "./mascot";
 import { apart, type Patience, type Settings } from "./settings";
 import { loudness } from "./surroundings";
+import { unusableNotes } from "./unusable";
 
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const mascots = element("mascots");
@@ -86,18 +87,21 @@ function cross(label: string, click: () => void) {
 
 /* Maskot */
 
-function tile(id: Mascot, name: string, removable: boolean) {
+/** `unusable`: why it cannot be chosen, if it cannot. */
+function tile(id: Mascot, name: string, removable: boolean, unusable: string | null = null) {
   const box = make("div", "mascot");
   const label = make("label");
   const input = make("input");
   input.type = "radio";
   input.name = "mascot";
   input.value = id;
+  input.disabled = unusable !== null;
   input.addEventListener("change", () => void attempt(() => api.change({ mascot: id })).then(refresh));
   const face = make("span", "tile");
   const text = make("span", "", name);
-  text.title = name;
-  face.append(portrait(id), text);
+  text.title = unusable ?? name;
+  // Its own picture is the very thing that is not shown, and another one would mislead.
+  face.append(unusable === null ? portrait(id) : make("span", "plus", "!"), text);
   label.append(input, face);
   box.append(label);
   if (removable) box.append(cross(`${name} maskotunu kaldır`, () => askRemove(id, name)));
@@ -120,8 +124,9 @@ function drawMascots() {
   add.addEventListener("click", openAdd);
   mascots.replaceChildren(
     ...list.map(([id, name]) => tile(id, name, false)),
-    ...panel.added.map(({ id, name }) => tile(id, name, true)),
+    ...panel.added.map(({ id, name, unusable }) => tile(id, name, true, unusable)),
     add,
+    ...unusableNotes(panel.added).map((note) => make("p", "hint", note)),
   );
 }
 

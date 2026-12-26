@@ -56,7 +56,8 @@ export class HookLink {
   private known({ hooks, blocker, http }: Health): Shown {
     this.hooks = hooks;
     const [state, action] = HOOKS[hooks];
-    const more = this.failed || [http && HTTP, blocker && BLOCKERS[blocker]].filter(Boolean).join(". ");
+    // A failed change leaves the old hooks where they are, so both are told.
+    const more = [this.failed, http && HTTP, !this.failed && blocker && BLOCKERS[blocker]].filter(Boolean).join(". ");
     const last = !this.failed && !blocker && hooks !== "missing";
     return { text: more ? `${state}. ${more}` : state, error: !!more, action, last };
   }

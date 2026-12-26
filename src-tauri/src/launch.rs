@@ -112,12 +112,13 @@ fn spawn(exe: &Path, session: Option<u32>, extra: PROCESS_CREATION_FLAGS) -> win
 pub fn hooks(add: bool) -> i32 {
     let claude = install::update_settings(add);
     let agy = if add { Ok(()) } else { agy::remove(agy::Part::Hooks) };
-    let errors: Vec<_> = [claude, agy].into_iter().filter_map(Result::err).collect();
+    let code = claude.as_ref().err().map_or(1, |trouble| trouble.left as i32);
+    let errors: Vec<_> = [claude.map_err(|trouble| trouble.text), agy].into_iter().filter_map(Result::err).collect();
     if errors.is_empty() {
         return 0;
     }
     complain(&errors.join("\n"));
-    1
+    code
 }
 
 /// Writes to stderr. A release build has no console of its own, so unless stderr goes somewhere,

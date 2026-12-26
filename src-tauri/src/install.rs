@@ -8,14 +8,15 @@ use serde_json::{json, Map, Value};
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
-use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
-use windows::core::PCWSTR;
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Security::{
-    GetFileSecurityW, SetFileSecurityW, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+    GetKernelObjectSecurity, SetKernelObjectSecurity, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
 };
+use windows::Win32::Storage::FileSystem::{READ_CONTROL, WRITE_DAC};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
 /// The events the app listens to, each with its matcher and whether it is told in the background, so
@@ -297,11 +298,31 @@ fn places() -> Result<(Files, PathBuf), String> {
     Ok((files, exe))
 }
 
+/// What went wrong while the hooks were added or taken out.
+#[derive(Debug, PartialEq)]
+pub struct Trouble {
+    /// For the user, naming what was changed and what was not.
+    pub text: String,
+    pub left: Left,
+}
+
+/// How the files were left. The number is the exit code of the command line, which `kurulum.nsh` knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Left {
+    /// Nothing was added.
+    Unchanged = 1,
+    /// The same, and the default file, which is another one, has old `http` hooks.
+    UnchangedWithOld = 2,
+    /// The hooks are in the file that is used, but the default file still has the old ones.
+    OnlyDefault = 3,
+}
+
 /// What the settings window and the command line do: adds our hooks to the user's Claude Code
-/// settings, or takes them out. An error is a text for the user, naming what was not changed.
-pub fn update_settings(add: bool) -> Result<(), String> {
-    let (files, exe) = places().map_err(unchanged)?;
-    if add { add_in(&files, &exe) } else { remove_in(&files, &exe) }
+/// settings, or takes them out.
+pub fn update_settings(add: bool) -> Result<(), Trouble> {
+    let trouble = |text| Trouble { text, left: Left::Unchanged };
+    let (files, exe) = places().map_err(unchanged).map_err(trouble)?;
+    if add { add_in(&files, &exe) } else { remove_in(&files, &exe).map_err(trouble) }
 }
 
 fn unchanged(reason: String) -> String {
@@ -309,13 +330,31 @@ fn unchanged(reason: String) -> String {
 }
 
 /// Also replaces the `http` hooks in the default file, if there are any: Claude Code still reads them
-/// where it is started without `CLAUDE_CONFIG_DIR`.
-fn add_in(files: &Files, exe: &Path) -> Result<(), String> {
+/// where it is started without `CLAUDE_CONFIG_DIR`. That comes second, and not if the first fails.
+fn add_in(files: &Files, exe: &Path) -> Result<(), Trouble> {
     let add = |path: &Path| update_file(path, |json| add_hooks(json, exe));
-    add(&files.used).map_err(unchanged)?;
+    let (used, default) = (files.used.display(), files.default.display());
+    let written = add(&files.used).map_err(|reason| {
+        if same(&files.used, &files.default) {
+            return Trouble { text: unchanged(reason), left: Left::Unchanged };
+        }
+        let text = format!("{used} değiştirilmedi. {reason}");
+        if !old_in_default(files) {
+            return Trouble { text, left: Left::Unchanged };
+        }
+        let text = format!("{text} {default} de değiştirilmedi, içinde eski http hook'ları duruyor.");
+        Trouble { text, left: Left::UnchangedWithOld }
+    })?;
     if old_in_default(files) {
-        let failed = |reason| format!("{} değiştirilmedi. {reason}", files.default.display());
-        add(&files.default).map_err(failed)?;
+        add(&files.default).map_err(|reason| {
+            let first = if written { "güncellendi" } else { "zaten günceldi" };
+            Trouble {
+                text: format!(
+                    "{used} {first}. {default} değiştirilmedi, içinde eski http hook'ları duruyor. {reason}"
+                ),
+                left: Left::OnlyDefault,
+            }
+        })?;
     }
     Ok(())
 }
@@ -447,40 +486,78 @@ pub(crate) fn sibling(path: &Path, suffix: &str) -> PathBuf {
     name.into()
 }
 
-/// Who may do what with a file, or `None` if Windows does not tell.
-fn access(path: &[u16]) -> Option<Vec<u8>> {
-    let (what, name) = (DACL_SECURITY_INFORMATION.0, PCWSTR(path.as_ptr()));
+/// Who may do what with a file, as Windows keeps it. Asks the file itself, so its path does not matter.
+/// `None` if it does not tell.
+fn rights(file: &File) -> Option<Vec<u8>> {
+    let (file, what) = (HANDLE(file.as_raw_handle()), DACL_SECURITY_INFORMATION.0);
     let mut size = 0;
-    // SAFETY: the name is terminated, and nothing is written but the size.
-    let _ = unsafe { GetFileSecurityW(name, what, None, 0, &mut size) };
+    // SAFETY: the handle is open, and nothing is written but the size.
+    let _ = unsafe { GetKernelObjectSecurity(file, what, None, 0, &mut size) };
     let mut found = vec![0; size as usize];
     let to = PSECURITY_DESCRIPTOR(found.as_mut_ptr().cast());
     // SAFETY: as above, and the buffer is as large as it says.
-    let told = unsafe { GetFileSecurityW(name, what, Some(to), size, &mut size) };
-    (size > 0 && told.as_bool()).then_some(found)
+    let told = unsafe { GetKernelObjectSecurity(file, what, Some(to), size, &mut size) };
+    (size > 0 && told.is_ok()).then_some(found)
 }
 
-/// Gives a new file the access rights of `like`. By itself it takes those of the folder, which may let
-/// more people read it. Where that does not work it stays that way.
-fn share_like(path: &Path, like: &Path) {
-    let wide = |path: &Path| path.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
-    let (path, like) = (wide(path), wide(like));
-    let Some(mut rights) = access(&like).filter(|rights| access(&path).as_ref() != Some(rights)) else {
-        return;
+/// What counts of `rights`: whether the folder has a say, and the list itself without the notes on which
+/// entries came from there. `None` for the list means that everyone may do everything.
+fn rules(rights: &[u8]) -> Option<(bool, Option<Vec<u8>>)> {
+    let short = |bytes: &[u8], at: usize| Some(usize::from(u16::from_le_bytes([*bytes.get(at)?, *bytes.get(at + 1)?])));
+    // The layout of `SECURITY_DESCRIPTOR_RELATIVE`, `ACL` and `ACE_HEADER`.
+    let own = rights.get(3)? & 0x10 != 0; // SE_DACL_PROTECTED
+    let start = short(rights, 16)? | short(rights, 18)? << 16;
+    if start == 0 {
+        return Some((own, None));
+    }
+    let list = rights.get(start..)?;
+    let mut entries = list.get(..short(list, 2)?)?.to_vec();
+    let mut at = 8;
+    for _ in 0..short(list, 4)? {
+        *entries.get_mut(at + 1)? &= !0x10; // INHERITED_ACE
+        at += short(&entries, at + 2)?;
+    }
+    entries.truncate(at);
+    // Unused room behind the last entry says nothing.
+    entries.drain(2..4);
+    Some((own, Some(entries)))
+}
+
+/// Gives `new`, still empty, the access rights of `like`. By itself it has those of the folder, which may
+/// let more people read it. Fails only if they differ and cannot be carried over; where there is no
+/// `like`, or no rights at all, there is nothing to do.
+fn share_like(new: &File, path: &Path, like: &Path) -> std::io::Result<()> {
+    let like = match File::options().access_mode(READ_CONTROL.0).open(like) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        like => like.ok().and_then(|like| rights(&like)),
     };
-    // `SE_DACL_AUTO_INHERITED` in the control bits only gets there if `SE_DACL_AUTO_INHERIT_REQ` asks.
-    rights[3] |= (rights[3] & 0x04) >> 2;
-    let from = PSECURITY_DESCRIPTOR(rights.as_mut_ptr().cast());
-    // SAFETY: the name is terminated and the rights are as Windows gave them.
-    let _ = unsafe { SetFileSecurityW(PCWSTR(path.as_ptr()), DACL_SECURITY_INFORMATION, from) };
+    let given = rights(new);
+    if like == given {
+        return Ok(());
+    }
+    if let Some(mut wanted) = like.clone() {
+        // `SE_DACL_AUTO_INHERITED` in the control bits only gets there if `SE_DACL_AUTO_INHERIT_REQ` asks.
+        wanted[3] |= (wanted[3] & 0x04) >> 2;
+        let from = PSECURITY_DESCRIPTOR(wanted.as_mut_ptr().cast());
+        if let Ok(file) = File::options().access_mode(WRITE_DAC.0).open(path) {
+            // SAFETY: the handle is open and the rights are as Windows gave them. Whether it worked is
+            // seen below.
+            let _ = unsafe { SetKernelObjectSecurity(HANDLE(file.as_raw_handle()), DACL_SECURITY_INFORMATION, from) };
+        }
+    }
+    match (like, rights(new)) {
+        (Some(like), Some(now)) if rules(&like).is_some() && rules(&like) == rules(&now) => Ok(()),
+        _ => Err(std::io::Error::other("dosyanın erişim izinleri korunamadı, başkaları da okuyabilirdi")),
+    }
 }
 
 /// Writes a new file with the access rights of `like`, if that is there; removes it again if that fails
 /// halfway. Never overwrites. Until it is closed nobody else can open it.
 fn create(path: &Path, text: &str, like: &Path) -> std::io::Result<()> {
     let mut file = File::options().write(true).create_new(true).share_mode(0).open(path)?;
-    share_like(path, like);
-    let written = file.write_all(text.as_bytes()).and_then(|()| file.sync_all());
+    let written = share_like(&file, path, like)
+        .and_then(|()| file.write_all(text.as_bytes()))
+        .and_then(|()| file.sync_all());
     drop(file);
     if written.is_err() {
         let _ = fs::remove_file(path);
@@ -775,6 +852,65 @@ mod tests {
                 None => assert!(!files.default.exists()),
             }
         }
+    }
+
+    #[test]
+    fn it_is_told_which_file_was_changed_and_which_keeps_old_hooks() {
+        let exe = Path::new(EXE);
+        // The hooks are found, but a list that is none keeps them from being replaced.
+        let stuck = json!({ "hooks": {
+            "PostToolUse": [{ "hooks": [{ "type": "http", "url": url() }] }], "Stop": {},
+        } });
+        let stuck = stuck.to_string();
+        let ours = add_ours("{}").unwrap();
+        for (used, default, left, told) in [
+            ("{}", &*stuck, Left::OnlyDefault, ["güncellendi. ", "değiştirilmedi, içinde eski http hook'ları duruyor. "]),
+            (&ours, &stuck, Left::OnlyDefault, ["zaten günceldi. ", "değiştirilmedi, içinde eski http hook'ları duruyor. "]),
+            ("{ bozuk", SPIKE, Left::UnchangedWithOld, ["değiştirilmedi. ", "de değiştirilmedi, içinde eski http hook'ları duruyor."]),
+        ] {
+            let folder = Folder::new("two");
+            let files = two_files(&folder);
+            write(&files.used, used);
+            write(&files.default, default);
+            let trouble = add_in(&files, exe).unwrap_err();
+            assert_eq!(trouble.left, left);
+            for (path, told) in [&files.used, &files.default].iter().zip(told) {
+                assert!(trouble.text.contains(&format!("{} {told}", path.display())), "{}", trouble.text);
+            }
+            assert_eq!(fs::read_to_string(&files.default).unwrap(), default);
+            assert_eq!(fs::read_to_string(&files.used).unwrap() == used, used != "{}");
+        }
+        // Without old hooks elsewhere only one file is spoken of.
+        for (default, name) in [(Some("{}"), "ayar"), (None, "ayar")] {
+            let folder = Folder::new("two-one");
+            let files = two_files(&folder);
+            write(&files.used, "{ bozuk");
+            if let Some(default) = default {
+                write(&files.default, default);
+            }
+            let trouble = add_in(&files, exe).unwrap_err();
+            assert_eq!(trouble.left, Left::Unchanged);
+            assert!(trouble.text.contains(name) && !trouble.text.contains(".claude"), "{}", trouble.text);
+        }
+    }
+
+    #[test]
+    fn the_installer_knows_every_way_the_files_can_be_left() {
+        let script = include_str!("../kurulum.nsh");
+        let (_, adding) = script.split_once("--hook-kur'").unwrap();
+        let adding = &adding[..adding.find("hook_bitti:").unwrap()];
+        let of = |left: Left| {
+            let (_, text) = adding.split_once(&format!("$0 == {}", left as i32)).unwrap();
+            text.lines().nth(1).unwrap()
+        };
+        assert!(of(Left::Unchanged).contains("ayar dosyana dokunulmadı"));
+        assert!(!of(Left::Unchanged).contains("eski"));
+        for left in [Left::UnchangedWithOld, Left::OnlyDefault] {
+            let text = of(left);
+            assert!(text.contains(r".claude\settings.json") && text.contains("eski"), "{text}");
+        }
+        assert!(of(Left::UnchangedWithOld).contains("eklenemedi"));
+        assert!(of(Left::OnlyDefault).contains("CLAUDE_CONFIG_DIR") && of(Left::OnlyDefault).contains("eklendi"));
     }
 
     #[test]
@@ -1183,7 +1319,7 @@ mod tests {
 
         assert_eq!(remove_in(&files, Path::new(EXE)), Ok(()));
         assert_eq!(fs::read_to_string(&files.default).unwrap(), USER);
-        assert!(add_in(&files, Path::new(EXE)).unwrap_err().contains("Bağlantı çözülemedi"));
+        assert!(add_in(&files, Path::new(EXE)).unwrap_err().text.contains("Bağlantı çözülemedi"));
         assert!(files.used.is_symlink() && !folder.0.join("yok").exists());
     }
 
@@ -1329,10 +1465,7 @@ mod tests {
     fn the_file_and_its_backup_keep_who_may_open_it() {
         let folder = Folder::new("rights");
         let path = folder.0.join("settings.json");
-        let rights = |path: &Path| {
-            let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-            access(&wide).unwrap()
-        };
+        let rights = |path: &Path| rights(&File::open(path).unwrap()).unwrap();
         fs::write(&path, USER).unwrap();
         let inherited = rights(&path);
         // One more beside those of the folder, and then only its owner.
@@ -1353,5 +1486,71 @@ mod tests {
         let new = folder.0.join("yeni.json");
         assert_eq!(update_file(&new, add_ours), Ok(true));
         assert_eq!(rights(&new), inherited);
+    }
+
+    fn icacls(path: &Path, args: &[&str]) {
+        let set = std::process::Command::new("icacls").arg(path).args(args).output();
+        assert!(set.unwrap().status.success());
+    }
+
+    #[test]
+    fn without_the_rights_of_the_original_nothing_is_written() {
+        let folder = Folder::new("refuse");
+        let path = folder.0.join("settings.json");
+        fs::write(&path, USER).unwrap();
+        icacls(&path, &["/inheritance:r", "/grant:r", "*S-1-3-4:F"]);
+        // New files here may be used by their owner, but not given other rights.
+        icacls(&folder.0, &["/inheritance:r", "/grant:r", "*S-1-3-4:(OI)(CI)M"]);
+        let error = update_file(&path, add_ours).unwrap_err();
+        assert!(error.contains("Yedek alınamadı") && error.contains("erişim izinleri"), "{error}");
+        assert_eq!(folder.names(), ["settings.json"]);
+        assert_eq!(fs::read_to_string(&path).unwrap(), USER);
+        assert!(replace(&path, "x").is_err());
+        assert_eq!(folder.names(), ["settings.json"]);
+
+        // One that has just what the folder gives goes through, as does a new one.
+        let plain = folder.0.join("yeni.json");
+        assert_eq!(update_file(&plain, add_ours), Ok(true));
+        assert_eq!(update_file(&plain, remove_ours), Ok(true));
+        assert_eq!(folder.names().len(), 3);
+    }
+
+    #[test]
+    fn a_long_path_keeps_its_rights_too() {
+        let folder = Folder::new("long");
+        let deep = folder.0.join("a".repeat(120)).join("b".repeat(120));
+        fs::create_dir_all(&deep).unwrap();
+        let path = deep.join("settings.json");
+        assert!(path.as_os_str().len() > 260);
+        fs::write(&path, USER).unwrap();
+        icacls(&fs::canonicalize(&path).unwrap(), &["/inheritance:r", "/grant:r", "*S-1-3-4:F"]);
+        let of = |path: &Path| rules(&rights(&File::open(path).unwrap()).unwrap()).unwrap();
+        let own = of(&path);
+        assert_eq!(update_file(&path, add_ours), Ok(true));
+        assert_eq!(of(&path), own);
+    }
+
+    #[test]
+    fn rights_count_as_equal_only_if_they_let_the_same_people_in() {
+        // One entry; `control` has the bits, `flags` those of the entry, `who` the last number of it.
+        let some = |control: u8, flags: u8, who: u8, room: u8| {
+            let mut all = vec![1, 0, 4, 0x80 | control, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 0, 0, 0];
+            all.extend([2, 0, 28 + room, 0, 1, 0, 0, 0, 0, flags, 20, 0, 255, 1, 31, 0]);
+            all.extend([1, 1, 0, 0, 0, 0, 0, 1, who, 0, 0, 0]);
+            all.extend(vec![0; room.into()]);
+            all
+        };
+        let plain = rules(&some(0, 0, 0, 0)).unwrap();
+        for same in [some(4, 0, 0, 0), some(0, 0x10, 0, 0), some(0, 0, 0, 8)] {
+            assert_eq!(rules(&same).unwrap(), plain);
+        }
+        let mut everyone = some(0, 0, 0, 0);
+        everyone[16] = 0;
+        for other in [some(0x10, 0, 0, 0), some(0, 0x08, 0, 0), some(0, 0, 1, 0), everyone] {
+            assert_ne!(rules(&other).unwrap(), plain);
+        }
+        for cut in 0..48 {
+            assert!(rules(&some(0, 0, 0, 0)[..cut]).is_none(), "{cut}");
+        }
     }
 }

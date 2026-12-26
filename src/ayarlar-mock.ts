@@ -9,7 +9,10 @@ export function mock(): Api {
     shortcut_free: false,
     capture_refused: false,
     version: "0.0.0",
-    added: [{ id: "m-0000000000000001", name: "Uzun adlı bir maskot" }],
+    added: [
+      { id: "m-0000000000000001", name: "Uzun adlı bir maskot", unusable: null },
+      { id: "m-0000000000000002", name: "Eski", unusable: "Görsel 4096 × 4096 piksel sınırını aşıyor." },
+    ],
   };
   let hooks = false;
   const agy = { hooks: false, approvals: false };
@@ -51,7 +54,7 @@ export function mock(): Api {
     clearDraft: async (slot) => (slot ? void draft.delete(slot) : draft.clear()),
     add: async (name) => {
       const id = `m-${String(panel.added.length + 1).padStart(16, "0")}`;
-      panel = { ...panel, added: [...panel.added, { id, name }] };
+      panel = { ...panel, added: [...panel.added, { id, name, unusable: null }] };
       await change({ mascot: id });
     },
     remove: async (id) => {

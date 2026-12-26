@@ -377,7 +377,7 @@ pub fn hook_status(link: State<'_, Link>) -> Result<Health, String> {
 
 #[tauri::command(async)]
 pub fn set_hooks(add: bool, link: State<'_, Link>) -> Result<(), String> {
-    install::update_settings(add)?;
+    install::update_settings(add).map_err(|trouble| trouble.text)?;
     if add {
         link.linked();
     }

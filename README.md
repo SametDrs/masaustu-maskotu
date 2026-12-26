@@ -60,7 +60,7 @@ Sistem tepsisindeki simgenin menüsünden **Ayarlar**'ı aç. **Claude bağlant�
 
 Aynı satır son olayın ne kadar önce geldiğini gösterir. "Bu açılışta olay gelmedi" tek başına arıza değildir, açık oturum olmayabilir. Claude ayarındaki `disableAllHooks` hook'ları kapatıyorsa bunu da söyler; bu ayarı değiştirmez, proje ve yönetici ayarlarını göremez.
 
-Diğer hook'lar ve ayarlar korunur. Dosya değişmeden önce yanına `settings.json.yedek-<tarih-saat>` adlı bir yedek alınır. Dosya geçerli JSON değilse (yorum satırı da buna dahil) dokunulmaz ve hata gösterilir. Açık Claude Code oturumları değişikliği görmezse yeniden başlat.
+Diğer hook'lar ve ayarlar korunur. Dosya değişmeden önce yanına `settings.json.yedek-<tarih-saat>` adlı bir yedek alınır; en yeni 5 yedek kalır, daha eskileri silinir. Dosya geçerli JSON değilse (yorum satırı da buna dahil) dokunulmaz ve hata gösterilir. Açık Claude Code oturumları değişikliği görmezse yeniden başlat.
 
 Hook'lar kuruluyken uygulama, Claude Code oturumu açılınca ya da sürdürülünce kendiliğinden başlar, son oturum da kapanınca birkaç saniye içinde kapanır. Görmediğin bir "bitti" uyarısı varsa sen görene kadar bekler; maskotu **Ben açana kadar gizle** ile gizlediysen beklemez. Uygulama kapalıyken hook'lar sessizce geçer, sohbette hata göstermez. Tepsiden **Çık** yalnızca bir sonraki oturum açılana kadar geçerlidir. Uygulamayı yeni bir yere kurduysan ya da eski bir sürümden geçtiysen **Ayarlar > Claude bağlantısı** satırındaki **Yeniden kur** düğmesine bas. Bunu yapmazsan eski hook'lar uygulama kapalıyken sohbette hata göstermeye devam eder, 0.1.0'dan geçenlerde alt ajan yavruları da görünmez. 0.6.0 ve öncesinden geçenlerde işe göre pozlar ve kartta süren araç da ancak **Yeniden kur**'dan sonra çalışır.
 
@@ -85,7 +85,7 @@ Uygulamayı kaldırmak hook'ları da siler.
 ## Ayarlar
 Tepsi simgesinin ya da maskotun sağ tık menüsünden **Ayarlar**'ı aç. Değişiklikler hemen uygulanır.
 
-- **Maskot:** Claude (seçim yapmadıysan bu görünür), Pıtır, Havai ya da kendi eklediğin. **+ Ekle** ile SVG, PNG ya da WebP seçersin (dosya başına en çok 5 MB). Bir görsel yeter; istersen uyku, çalışma, bekleme, bitiş, kızgın ve küs için ayrı görsel verebilirsin. Zıplama, sallanma, `z`, `!` ve tik işaretlerini uygulama ekler.
+- **Maskot:** Claude (seçim yapmadıysan bu görünür), Pıtır, Havai ya da kendi eklediğin. **+ Ekle** ile SVG, PNG ya da WebP seçersin (dosya başına en çok 5 MB; PNG ve WebP en çok 4096 × 4096 piksel, SVG kendi `ENTITY` tanımlarını ya da çok fazla `<use>` kopyası içeremez). Eskiden eklediğin bir maskot bu sınırlara uymuyorsa listede nedeniyle durur, gösterilmez; istersen oradan kaldırırsın. Bir görsel yeter; istersen uyku, çalışma, bekleme, bitiş, kızgın ve küs için ayrı görsel verebilirsin. Zıplama, sallanma, `z`, `!` ve tik işaretlerini uygulama ekler.
 - **Ses:** aç, kapat, düzeyini ayarla. **Dinle** dört sesi (onay, soru, hata, bitiş) sırayla çalar.
 - **Replikler:** uyanınca, vurunca, sallanınca, fırlatılınca ve yere inince söyleyeceği kendi cümlelerin, her satıra bir tane. Her durum için en çok 20 satır, satır başına 80 karakter. Hazır repliklere eklenir, onların yerine geçmez.
 - **Videoyu durdur:** kapalıysa maskot videoya hiç dokunmaz.

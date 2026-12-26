@@ -104,3 +104,16 @@ test("the_warning_of_old_hooks_does_not_hide_a_blocker", async () => {
   await done;
   expect(shown[0].text).toMatch(/güvenli değil.*\. .*disableAllHooks/);
 });
+
+test("a_failed_change_does_not_hide_the_warning_of_old_hooks", async () => {
+  const { link, shown, next } = fake();
+  const first = link.refresh();
+  (await next("status")).answer(health("partial", null, true));
+  await first;
+  const done = link.press();
+  (await next("add")).fail("Biri değiştirilmedi");
+  (await next("status")).answer(health("partial", null, true));
+  await done;
+  expect(shown[1].text).toMatch(/Biri değiştirilmedi\. .*güvenli değil/);
+  expect(shown[1].action).toBe("Yeniden kur");
+});

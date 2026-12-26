@@ -23,8 +23,11 @@ const LOOK: Duration = Duration::from_secs(30);
 const FETCH: Duration = Duration::from_secs(30 * 60);
 /// The most a package may have. Its signature can only be checked once all of it is in memory.
 const LARGEST: u64 = 100 * 1024 * 1024;
-/// Where packages come from: the repository, and what it was called up to 0.6.0.
-const REPOS: [&str; 2] = ["/SametDrs/masaustu-maskotu/", "/SametDrs/masaustu-yaratigi/"];
+/// Where packages come from: the releases of the repository, and of what it was called up to 0.6.0.
+const RELEASES: [&str; 2] = [
+    "/SametDrs/masaustu-maskotu/releases/download/",
+    "/SametDrs/masaustu-yaratigi/releases/download/",
+];
 /// How often it is checked whether updating was switched off, or whether it can go on.
 const POLL: Duration = Duration::from_millis(500);
 /// The longest it may take to clear the tray and the windows away. That waits for the UI thread,
@@ -79,7 +82,8 @@ fn ours(url: &Url) -> bool {
         && plain
         // Nothing of ours is written with escapes, which could hide a way out.
         && !path.contains('%')
-        && REPOS.iter().any(|repo| path.starts_with(repo))
+        // GitHub does not care about the case.
+        && RELEASES.iter().any(|from| path.get(..from.len()).is_some_and(|start| start.eq_ignore_ascii_case(from)))
 }
 
 /// Counts what has come. Says whether that, or what is `announced`, is too much.
@@ -356,27 +360,39 @@ mod tests {
         for url in [
             "https://github.com/SametDrs/masaustu-maskotu/releases/download/v0.9.0/masaustu-yaratigi-setup.exe",
             "https://github.com/SametDrs/masaustu-yaratigi/releases/download/v0.9.0/a.exe",
-            "https://github.com:443/SametDrs/masaustu-maskotu/a.exe",
+            "https://github.com:443/SametDrs/masaustu-maskotu/releases/download/v0.9.0/a.exe",
+            "https://GitHub.com/sametdrs/Masaustu-Maskotu/releases/download/v0.9.0/a.exe",
         ] {
             assert!(ours(url), "{url}");
         }
+        let rest = "releases/download/v0.9.0/a.exe";
+        for from in [
+            "http://github.com/SametDrs/masaustu-maskotu/",
+            "https://github.com.example.org/SametDrs/masaustu-maskotu/",
+            "https://example.org/SametDrs/masaustu-maskotu/",
+            "https://raw.github.com/SametDrs/masaustu-maskotu/",
+            "https://github.com:8443/SametDrs/masaustu-maskotu/",
+            "https://github.com@example.org/SametDrs/masaustu-maskotu/",
+            "https://a:b@github.com/SametDrs/masaustu-maskotu/",
+            "https://github.com/SametDrs/masaustu-maskotu-2/",
+            "https://github.com/SametDrs/baska/",
+            "https://github.com/baska/masaustu-maskotu/",
+            "https://github.com/a/SametDrs/masaustu-maskotu/",
+            "https://github.com/SametDrs/masaustu-maskotu/../../baska/a/",
+            "https://github.com/SametDrs/masaustu-maskotu/%2e%2e/baska/",
+            "https://github.com/SametDrs/masaustu-maskotu/archive/",
+            "file:///SametDrs/masaustu-maskotu/",
+        ] {
+            assert!(!ours(&format!("{from}{rest}")), "{from}");
+        }
         for url in [
-            "http://github.com/SametDrs/masaustu-maskotu/a.exe",
-            "https://github.com.example.org/SametDrs/masaustu-maskotu/a.exe",
-            "https://example.org/SametDrs/masaustu-maskotu/a.exe",
-            "https://raw.github.com/SametDrs/masaustu-maskotu/a.exe",
-            "https://github.com:8443/SametDrs/masaustu-maskotu/a.exe",
-            "https://github.com@example.org/SametDrs/masaustu-maskotu/a.exe",
-            "https://a:b@github.com/SametDrs/masaustu-maskotu/a.exe",
             "https://github.com/SametDrs/masaustu-maskotu",
-            "https://github.com/SametDrs/masaustu-maskotu-2/a.exe",
-            "https://github.com/SametDrs/baska/a.exe",
-            "https://github.com/baska/masaustu-maskotu/a.exe",
-            "https://github.com/a/SametDrs/masaustu-maskotu/a.exe",
-            "https://github.com/SametDrs/masaustu-maskotu/../../baska/a.exe",
-            "https://github.com/SametDrs/masaustu-maskotu/%2e%2e/baska/a.exe",
-            "https://github.com/SametDrs/masaustu-maskotu/..%2fbaska/a.exe",
-            "file:///SametDrs/masaustu-maskotu/a.exe",
+            "https://github.com/SametDrs/masaustu-maskotu/a.exe",
+            "https://github.com/SametDrs/masaustu-maskotu/archive/a.zip",
+            "https://github.com/SametDrs/masaustu-maskotu/raw/main/a.exe",
+            "https://github.com/SametDrs/masaustu-maskotu/releases/latest/a.exe",
+            "https://github.com/SametDrs/masaustu-maskotu/releases/download/../../archive/a.exe",
+            "https://github.com/SametDrs/masaustu-maskotu/releases/download/..%2f..%2farchive/a.exe",
         ] {
             assert!(!ours(url), "{url}");
         }

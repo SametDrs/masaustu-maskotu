@@ -2,6 +2,7 @@
 //! and those added in the settings window.
 
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::Read;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -29,6 +30,8 @@ const SIDE: u32 = 4096;
 /// a few lines can otherwise ask for billions.
 const COPIES: usize = 100_000;
 const NESTING: usize = 8;
+/// So many different links on one element of an SVG are not taken apart any more.
+const LINKS: usize = 4;
 const TYPES: [&str; 3] = ["svg", "png", "webp"];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -55,8 +58,9 @@ fn is_svg(bytes: &[u8]) -> bool {
         } else if rest.starts_with("<!--") {
             rest.find("-->").map(|i| i + 3)
         } else if rest.starts_with("<!DOCTYPE") {
-            // Editors put entities between brackets, each with its own `>`.
-            let inside = rest.find('[').filter(|open| rest.find('>').is_some_and(|c| *open < c));
+            // Editors put entities between brackets, each with its own `>`. Looks no further than that:
+            // many of these in a row would otherwise each be followed to the end of the file.
+            let inside = rest.find('>').and_then(|close| rest[..close].find('['));
             let from = inside.map_or(Some(0), |open| rest[open..].find(']').map(|i| open + i));
             from.and_then(|from| rest[from..].find('>').map(|i| from + i + 1))
         } else {
@@ -82,101 +86,168 @@ fn webp_size(bytes: &[u8]) -> Option<(u32, u32)> {
     if !bytes.starts_with(b"RIFF") || bytes.get(8..12) != Some(b"WEBP") {
         return None;
     }
-    let (kind, body) = (bytes.get(12..16)?, bytes.get(20..30)?);
-    let short = |at: usize| u32::from(u16::from_le_bytes([body[at], body[at + 1]]));
+    let (kind, body) = (bytes.get(12..16)?, bytes.get(20..)?);
+    // A number of so many bytes. The lossless kind may end before the others have told their size.
+    let number = |at: usize, length: usize| {
+        let bytes = body.get(at..at + length)?;
+        Some(bytes.iter().rev().fold(0, |all, byte| all << 8 | u32::from(*byte)))
+    };
     match kind {
-        b"VP8X" => {
-            let number = |at: usize| short(at) | u32::from(body[at + 2]) << 16;
-            Some((number(4) + 1, number(7) + 1))
-        }
-        b"VP8L" if body[0] == 0x2f => {
-            let bits = short(1) | short(3) << 16;
+        b"VP8X" => Some((number(4, 3)? + 1, number(7, 3)? + 1)),
+        b"VP8L" if body.first() == Some(&0x2f) => {
+            let bits = number(1, 4)?;
             Some(((bits & 0x3fff) + 1, (bits >> 14 & 0x3fff) + 1))
         }
-        b"VP8 " if body[3..6] == [0x9d, 0x01, 0x2a] => Some((short(6) & 0x3fff, short(8) & 0x3fff)),
+        b"VP8 " if body.get(3..6) == Some(&[0x9d, 0x01, 0x2a]) => {
+            Some((number(6, 2)? & 0x3fff, number(8, 2)? & 0x3fff))
+        }
         _ => None,
     }
 }
 
-/// An opening tag: its name, whether it is also the end of the element, its `id` and what its `href`
-/// names, however that is prefixed.
-struct Tag<'a> {
-    name: &'a str,
-    closed: bool,
-    id: Option<&'a str>,
-    href: Option<&'a str>,
+/// What an attribute says, with its escapes resolved. `None` if one is not of XML itself.
+fn unescape(value: &str) -> Option<Cow<'_, str>> {
+    if !value.contains('&') {
+        return Some(value.into());
+    }
+    let mut parts = value.split('&');
+    let mut plain = parts.next()?.to_string();
+    for part in parts {
+        let (name, rest) = part.split_once(';')?;
+        plain.push(match name {
+            "amp" => '&',
+            "lt" => '<',
+            "gt" => '>',
+            "quot" => '"',
+            "apos" => '\'',
+            _ => {
+                let number = name.strip_prefix('#')?;
+                let hex = number.strip_prefix('x').map(|hex| u32::from_str_radix(hex, 16));
+                char::from_u32(hex.unwrap_or_else(|| number.parse()).ok()?)?
+            }
+        });
+        plain.push_str(rest);
+    }
+    Some(plain.into())
 }
 
-/// Reads the tag after a `<` and returns what follows it. `None` where a browser would give up, too.
-fn tag(text: &str) -> Option<(Tag<'_>, &str)> {
+/// Goes through the tag after a `<`, telling `each` attribute. Returns its name, whether it is also the
+/// end of the element, and what follows it. `None` where a browser gives up on the file, too.
+fn tag<'a>(text: &'a str, mut each: impl FnMut(&'a str, &'a str)) -> Option<(&'a str, bool, &'a str)> {
     let end = text.find(|c: char| c.is_whitespace() || c == '/' || c == '>')?;
     let (name, mut rest) = text.split_at(end);
-    let mut tag = Tag { name, closed: false, id: None, href: None };
     loop {
         rest = rest.trim_start();
         if let Some(rest) = rest.strip_prefix('>') {
-            return Some((tag, rest));
+            return Some((name, false, rest));
         }
         if let Some(rest) = rest.strip_prefix("/>") {
-            tag.closed = true;
-            return Some((tag, rest));
+            return Some((name, true, rest));
         }
         let (key, after) = rest.split_once('=')?;
         let after = after.trim_start();
         let quote = after.chars().next().filter(|c| matches!(c, '"' | '\''))?;
         let (value, after) = after[1..].split_once(quote)?;
-        match key.trim_end() {
-            "id" => tag.id = Some(value),
-            // Goes before the older `xlink:href`.
-            "href" => tag.href = Some(value),
-            key if key.ends_with(":href") => tag.href = tag.href.or(Some(value)),
-            _ => {}
-        }
+        each(key.trim_end(), value);
         rest = after;
     }
 }
 
-/// Whether the `<use>` elements of an SVG keep to `COPIES` and `NESTING`. One that leads back to itself
-/// does not.
-fn moderate(text: &str) -> bool {
-    /// Skips to behind `end`.
-    fn past<'a>(text: &'a str, end: &str) -> Option<&'a str> {
-        text.split_once(end).map(|(_, rest)| rest)
+/// What a name with a prefix ends in. Which prefix stands for what is not looked up: any may be the one.
+fn local(name: &str) -> &str {
+    name.rsplit(':').next().unwrap_or(name)
+}
+
+/// What follows a doctype. `None` if it has definitions of its own, between brackets.
+fn past_doctype(mut text: &str) -> Option<&str> {
+    loop {
+        let at = text.find(['[', '>', '"', '\''])?;
+        let rest = &text[at + 1..];
+        text = match text.as_bytes()[at] {
+            b'[' => return None,
+            b'>' => return Some(rest),
+            quote => rest.split_once(char::from(quote))?.1,
+        };
+    }
+}
+
+const TOO_MANY: &str = "SVG dosyasındaki <use> öğeleri çok fazla ya da çok iç içe.";
+const DEFINES: &str = "SVG dosyası DOCTYPE içinde kendi tanımlarını (ENTITY) taşıyor. O bölümü silip yeniden dene.";
+
+/// Whether an SVG is safe to show: it defines nothing of its own, and its `<use>` elements keep to
+/// `COPIES` and `NESTING`. One that leads back to itself does not. Where it cannot be told what a
+/// `<use>` copies, it counts as too much.
+fn check_svg(text: &str) -> Result<(), &'static str> {
+    if text.contains("<!ENTITY") {
+        return Err(DEFINES);
     }
     // Elements in the order of their opening tags, so those inside one are a range behind it.
     let (mut count, mut open) = (0, Vec::new());
-    let mut ids: HashMap<&str, usize> = HashMap::new();
+    // Of two with the same name a browser takes the first.
+    let mut ids: HashMap<Cow<str>, usize> = HashMap::new();
     // For each element, how many there are up to the end of it.
     let mut ends = Vec::new();
-    // Where each `<use>` is, and what it names.
-    let mut uses: Vec<(usize, &str)> = Vec::new();
-    // Written with escapes, a name would not be found.
-    let mut hidden = false;
+    // Where each `<use>` is, and what it names: once for each of its links, if they differ.
+    let mut uses: Vec<(usize, Cow<str>)> = Vec::new();
+    let (mut any, mut unsure) = (false, false);
+    // In another encoding the same letters may be written in two ways.
+    let head = text.trim_start_matches('\u{feff}').strip_prefix("<?xml").and_then(|text| text.split_once("?>"));
+    let foreign = head.is_some_and(|(head, _)| {
+        head.contains("encoding") && !head.to_ascii_lowercase().contains("utf-8")
+    });
     let mut rest = text;
     while let Some((_, next)) = rest.split_once('<') {
-        let skipped = if let Some(comment) = next.strip_prefix("!--") {
-            past(comment, "-->")
-        } else if let Some(data) = next.strip_prefix("![CDATA[") {
-            past(data, "]]>")
+        let past = |start: &str, end: &str| Some(next.strip_prefix(start)?.split_once(end)?.1);
+        let skipped = if next.starts_with("!--") {
+            past("!--", "-->")
+        } else if next.starts_with("![CDATA[") {
+            past("![CDATA[", "]]>")
+        } else if next.starts_with("!DOCTYPE") {
+            Some(past_doctype(next).ok_or(DEFINES)?)
         } else if next.starts_with('?') {
-            past(next, "?>")
+            past("?", "?>")
         } else if next.starts_with('/') {
             if let Some(element) = open.pop() {
                 ends[element] = count;
             }
-            past(next, ">")
+            past("/", ">")
         } else {
-            tag(next).map(|(tag, rest)| {
-                if let Some(id) = tag.id {
-                    hidden |= id.contains('&');
-                    ids.entry(id).or_insert(count);
+            let mut links: Vec<&str> = Vec::new();
+            let read = tag(next, |key, value| {
+                if key == "id" {
+                    match unescape(value) {
+                        Some(id) => drop(ids.entry(id).or_insert(count)),
+                        None => unsure = true,
+                    }
+                } else if local(key) == "href" {
+                    // More than a few are no accident, and one too many is noticed below.
+                    if links.len() < LINKS && !links.contains(&value) {
+                        links.push(value);
+                    }
+                } else if key == "attributeName" {
+                    // An animation may lead a `<use>` anywhere.
+                    unsure |= unescape(value).is_none_or(|name| local(name.trim()) == "href");
                 }
-                if tag.name.rsplit(':').next() == Some("use") {
-                    let href = tag.href.unwrap_or("").trim();
-                    hidden |= href.contains(['&', '%']);
-                    uses.push((count, href.strip_prefix('#').unwrap_or("")));
+            });
+            read.map(|(name, closed, rest)| {
+                if local(name) == "use" {
+                    any = true;
+                    unsure |= links.len() == LINKS;
+                    for link in links {
+                        match unescape(link.trim()) {
+                            // An address has escapes of its own.
+                            Some(link)
+                                if !link.contains(|c: char| c == '%' || c.is_whitespace())
+                                    && (link.is_ascii() || !foreign) =>
+                            {
+                                let name = link.split_once('#').map(|(_, name)| name.to_string());
+                                uses.push((count, name.unwrap_or_default().into()));
+                            }
+                            _ => unsure = true,
+                        }
+                    }
                 }
-                if !tag.closed {
+                if !closed {
                     open.push(count);
                 }
                 count += 1;
@@ -189,6 +260,12 @@ fn moderate(text: &str) -> bool {
     }
     for element in open {
         ends[element] = count;
+    }
+    if !any {
+        return Ok(());
+    }
+    if unsure {
+        return Err(TOO_MANY);
     }
     // For each `<use>`, the elements it copies and which others are among them.
     let copied: Vec<(usize, usize, usize)> = uses
@@ -208,14 +285,14 @@ fn moderate(text: &str) -> bool {
         }
         let next: Vec<usize> = copied.iter().map(|(own, from, to)| own + sums[*to] - sums[*from]).collect();
         if next.iter().sum::<usize>() > COPIES {
-            return false;
+            return Err(TOO_MANY);
         }
         if next == costs {
-            return uses.is_empty() || !hidden;
+            return Ok(());
         }
         costs = next;
     }
-    false
+    Err(TOO_MANY)
 }
 
 /// The picture in `bytes`, if the content is what the extension says and it is safe to show.
@@ -225,7 +302,11 @@ fn check(extension: &str, bytes: Vec<u8>) -> Result<Picture, String> {
     let kind = kind.ok_or("Yalnızca SVG, PNG ya da WebP seçilebilir.")?;
     let size = match TYPES[kind] {
         // It has no pixels of its own.
-        "svg" => is_svg(&bytes).then_some((1, 1)),
+        "svg" => is_svg(&bytes).then_some((1, 1)).filter(|_| {
+            // Of the control characters XML has only these. Another one may hide what is written: some
+            // encodings leave it out.
+            !bytes.iter().any(|byte| *byte < b' ' && !b"\t\r\n".contains(byte))
+        }),
         "png" => png_size(&bytes),
         _ => webp_size(&bytes),
     };
@@ -236,15 +317,12 @@ fn check(extension: &str, bytes: Vec<u8>) -> Result<Picture, String> {
         return Err(format!("Görsel {SIDE} × {SIDE} piksel sınırını aşıyor."));
     }
     if let ("svg", Ok(text)) = (TYPES[kind], std::str::from_utf8(&bytes)) {
-        if ["<!DOCTYPE", "<!ENTITY"].iter().any(|banned| text.contains(banned)) {
-            return Err("SVG dosyasında DOCTYPE ya da ENTITY olamaz. O satırları silip yeniden dene.".into());
-        }
-        if !moderate(text) {
-            return Err("SVG dosyasındaki <use> öğeleri çok fazla ya da çok iç içe.".into());
-        }
+        check_svg(text)?;
     }
     Ok(Picture { kind, bytes })
 }
+
+const TOO_LONG: &str = "Dosya 5 MB sınırını aşıyor.";
 
 /// Reads a file the user picked.
 pub fn read(path: &Path) -> Result<Picture, String> {
@@ -253,24 +331,24 @@ pub fn read(path: &Path) -> Result<Picture, String> {
         .and_then(|file| file.take(LIMIT + 1).read_to_end(&mut bytes))
         .map_err(|e| format!("Dosya okunamadı ({e})."))?;
     if bytes.len() as u64 > LIMIT {
-        return Err("Dosya 5 MB sınırını aşıyor.".into());
+        return Err(TOO_LONG.into());
     }
     check(path.extension().and_then(|e| e.to_str()).unwrap_or(""), bytes)
 }
 
-/// A file in the folder of a mascot. `None` if it is longer than `limit`, or a link: that could lead
-/// anywhere. Looked at once it is open, so it cannot be exchanged in between.
-fn stored(path: &Path, limit: u64) -> std::io::Result<Option<Vec<u8>>> {
+/// A file in the folder of a mascot, or why it is not taken: it is longer than `limit`, or a link, which
+/// could lead anywhere. Looked at once it is open, so it cannot be exchanged in between.
+fn stored(path: &Path, limit: u64) -> std::io::Result<Result<Vec<u8>, String>> {
     let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
         .open(path)?;
     if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
-        return Ok(None);
+        return Ok(Err("Dosya bir bağlantı.".into()));
     }
     let mut bytes = Vec::new();
     file.take(limit + 1).read_to_end(&mut bytes)?;
-    Ok(Some(bytes).filter(|bytes| bytes.len() as u64 <= limit))
+    Ok(if bytes.len() as u64 > limit { Err(TOO_LONG.into()) } else { Ok(bytes) })
 }
 
 /// Pictures picked for a mascot that is not added yet, by mood or `main`.
@@ -318,6 +396,8 @@ struct About {
 pub struct Added {
     pub id: String,
     pub name: String,
+    /// Why it cannot be shown, for the user. It stays in the list, to be removed there.
+    pub unusable: Option<String>,
 }
 
 /// Only ids made by `add` ever become part of a path.
@@ -365,22 +445,30 @@ pub fn add(root: &Path, name: &str, draft: &Draft) -> Result<String, String> {
     Ok(id)
 }
 
-fn about(root: &Path, id: &str) -> Option<About> {
+/// What an added mascot is called. `None` if there is none with this id, or it was never finished.
+fn name(root: &Path, id: &str) -> Option<String> {
     if !is_added(id) {
         return None;
     }
-    let folder = root.join(id);
-    let about = serde_json::from_slice(&stored(&folder.join(ABOUT), ABOUT_LIMIT).ok()??).ok()?;
-    has_picture(&folder, "work").then_some(about)
+    let about = stored(&root.join(id).join(ABOUT), ABOUT_LIMIT).ok()?.ok()?;
+    Some(clean(&serde_json::from_slice::<About>(&about).ok()?.name))
 }
 
+/// Whether an added mascot is there and can be shown.
+fn usable(root: &Path, id: &str) -> bool {
+    name(root, id).is_some() && has_picture(&root.join(id), "work")
+}
+
+/// Also those that 0.8.0 took and that are refused by now.
 pub fn list(root: &Path) -> Vec<Added> {
     let entries = std::fs::read_dir(root).into_iter().flatten().flatten();
     let mut list: Vec<Added> = entries
         .filter_map(|entry| {
             let id = entry.file_name().into_string().ok()?;
-            let name = clean(&about(root, &id)?.name);
-            Some(Added { id, name })
+            let name = name(root, &id)?;
+            let folder = root.join(&id);
+            let unusable = if has_picture(&folder, "work") { None } else { Some(refusal(&folder, "work")?) };
+            Some(Added { id, name, unusable })
         })
         .collect();
     list.sort_by(|a, b| a.id.cmp(&b.id));
@@ -394,23 +482,33 @@ pub fn remove(root: &Path, id: &str) -> Result<(), String> {
     std::fs::remove_dir_all(root.join(id)).map_err(|e| format!("Maskot kaldırılamadı ({e})."))
 }
 
-/// The picture for `mood` in `folder`, or the `work` one if that mood is missing. A file that is no
-/// picture we would show counts as missing. An error if there is one that cannot be read, maybe only for
-/// now.
+/// The picture files with this name in `folder`, the one to show first.
+fn files<'a>(folder: &'a Path, name: &'a str) -> impl Iterator<Item = (&'static str, PathBuf)> + 'a {
+    let paths = TYPES.into_iter().map(move |extension| (extension, folder.join(format!("{name}.{extension}"))));
+    paths.filter(|(_, path)| path.is_file())
+}
+
+/// The picture in one of them, or why it is not shown. The outer error is for one that cannot be read,
+/// maybe only for now.
+fn open((extension, path): (&str, PathBuf)) -> Result<Result<Picture, String>, String> {
+    let bytes = stored(&path, LIMIT).map_err(|e| format!("Görsel okunamadı ({e})."))?;
+    Ok(bytes.and_then(|bytes| check(extension, bytes)))
+}
+
+/// The picture for `mood` in `folder`, or the `work` one if that mood is missing. A file that is not
+/// shown counts as missing. An error if there is one that cannot be read.
 fn load(folder: &Path, mood: &str) -> Result<Option<Picture>, String> {
-    for name in [mood, "work"] {
-        for extension in TYPES {
-            let path = folder.join(format!("{name}.{extension}"));
-            if !path.is_file() {
-                continue;
-            }
-            let bytes = stored(&path, LIMIT).map_err(|e| format!("Görsel okunamadı ({e})."))?;
-            if let Some(picture) = bytes.and_then(|bytes| check(extension, bytes).ok()) {
-                return Ok(Some(picture));
-            }
+    for file in [mood, "work"].into_iter().flat_map(|name| files(folder, name)) {
+        if let Ok(picture) = open(file)? {
+            return Ok(Some(picture));
         }
     }
     Ok(None)
+}
+
+/// Why none of the files for `mood` is shown. `None` if there is no file.
+fn refusal(folder: &Path, mood: &str) -> Option<String> {
+    files(folder, mood).find_map(|file| open(file).ok()?.err())
 }
 
 /// Also if it cannot be read right now.
@@ -467,7 +565,7 @@ pub fn exists(app: &AppHandle, id: &str) -> bool {
     match id {
         OWN => own_name(app).is_some(),
         _ if BUILT_IN.contains(&id) => true,
-        _ => added_root(app).is_ok_and(|root| about(&root, id).is_some()),
+        _ => added_root(app).is_ok_and(|root| usable(&root, id)),
     }
 }
 
@@ -636,7 +734,10 @@ mod tests {
             assert!(check("png", bytes).unwrap_err().contains("PNG değil"));
         }
         for bytes in webps_of(9, 9) {
-            assert!(check("webp", bytes[..29].to_vec()).unwrap_err().contains("WEBP değil"));
+            // The lossless kind needs less.
+            let end = if &bytes[12..16] == b"VP8L" { 25 } else { 30 };
+            assert!(check("webp", bytes[..end].to_vec()).is_ok());
+            assert!(check("webp", bytes[..end - 1].to_vec()).unwrap_err().contains("WEBP değil"));
         }
         assert!(check("webp", [&WEBP[..12], b"ABCD", &WEBP[16..]].concat()).is_err());
     }
@@ -646,16 +747,43 @@ mod tests {
     }
 
     #[test]
-    fn an_svg_with_a_doctype_or_entities_is_refused() {
+    fn an_svg_may_name_its_type_but_define_nothing() {
+        let with = |prologue: &str| check("svg", [prologue.as_bytes(), SVG].concat());
+        let public = "<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\"";
         for prologue in [
-            "<!DOCTYPE svg PUBLIC \"a\" \"b\">", "<!DOCTYPE svg [ <!ENTITY a \"b\"> ]>",
-            "<?xml version=\"1.0\"?><!-- x --><!DOCTYPE svg SYSTEM \"a\">",
+            // As Illustrator and Inkscape write it.
+            &format!("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- Generator: x -->\n{public}>\n"),
+            "<!DOCTYPE svg>", "<!DOCTYPE svg SYSTEM 'a[1].dtd'>", "<?xml version=\"1.0\"?>\n<!-- <!DOCTYPE svg [ -->\n",
         ] {
-            let error = check("svg", [prologue.as_bytes(), SVG].concat()).unwrap_err();
-            assert!(error.contains("DOCTYPE"), "{error}");
+            assert_eq!(with(prologue).map(|_| ()), Ok(()), "{prologue}");
+        }
+        for prologue in [
+            "<!DOCTYPE svg [ <!ENTITY a \"b\"> ]>", &format!("{public} [\n<!ENTITY ns \"b\">\n]>"),
+            "<!DOCTYPE svg [ <!ATTLIST use href CDATA \"#a\"> ]>", "<!DOCTYPE svg[]>", "<?a?><!DOCTYPE svg SYSTEM 'a' [ ]>",
+        ] {
+            let error = with(prologue).unwrap_err();
+            assert!(error.contains("ENTITY"), "{prologue} {error}");
         }
         assert!(svg("<!ENTITY a \"b\">").is_err());
-        assert!(check("svg", [b"<?xml version=\"1.0\"?>\n<!-- x -->\n", SVG].concat()).is_ok());
+        // Some encodings leave this out, so that something else is read.
+        assert!(with("<?xml version=\"1.0\" encoding=\"iso-2022-jp\"?><!\u{1b}(BDOCTYPE svg [ ]>").is_err());
+        assert!(svg("<g xlink:hr\u{1b}(Bef='#a'/>").is_err());
+    }
+
+    #[test]
+    fn a_long_svg_is_checked_in_one_go() {
+        // Of a quadratic scan these would take minutes.
+        let start = std::time::Instant::now();
+        let long = |one: &str| one.repeat(LIMIT as usize / one.len());
+        for one in ["<!DOCTYPE >", "<!DOCTYPE [", "<!-- ", "<!-->", "<?x?>", "<a>", "<![CDATA[", "<a b='c' ", "&#", "<a ="] {
+            assert!(check("svg", long(one).into_bytes()).is_err(), "{one}");
+            let _ = svg(&long(one));
+        }
+        let many: String = (0..200_000).map(|i| format!(" a{i}:href='#b{i}'")).collect();
+        assert!(svg(&format!("<use{many}/>")).is_err());
+        let ids: String = (0..100_000).map(|i| format!("<use id='a{i}' href='#a{}'/>", i / 2)).collect();
+        assert!(svg(&ids).is_err());
+        assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
     }
 
     #[test]
@@ -675,6 +803,10 @@ mod tests {
             assert!(svg(&bomb(3, prefix, link)).is_ok(), "{prefix} {link}");
             assert!(svg(&bomb(6, prefix, link)).unwrap_err().contains("<use>"), "{prefix} {link}");
         }
+        // Whichever prefix is the real one, and whatever stands beside it.
+        for link in ["x:href='' xlink:href", "xlink:href='' x:href", "x:href='#yok' y:href='#g0' href"] {
+            assert!(svg(&bomb(6, "", link)).is_err(), "{link}");
+        }
         // Many copies of something large.
         let large = |uses: usize| {
             format!("<g id='a'>{}</g>{}", "<path/>".repeat(999), "<use href='#a'/>".repeat(uses))
@@ -693,16 +825,45 @@ mod tests {
         assert!(svg(&chain(NESTING + 1)).is_err());
         assert!(svg("<g id='a'><use href='#a'/></g>").is_err());
         assert!(svg("<g id='a'><use href='#b'/></g><g id='b'><use href='#a'/></g>").is_err());
-        // A name that is spelled so that it cannot be followed.
-        assert!(svg("<path id='a'/><use href='&#35;a'/>").is_err());
-        assert!(svg("<path id='&#97;'/><use href='#a'/>").is_err());
-        assert!(svg("<path id='R&amp;D'/>").is_ok());
+    }
+
+    #[test]
+    fn however_the_name_is_spelled_it_is_followed_or_refused() {
+        let circle = |id: &str, link: &str| svg(&format!("<g id='{id}'><use href='{link}'/></g>"));
+        for (id, link) in [
+            ("a", "&#35;a"), ("&#97;", "#a"), ("&#x61;", "#&#97;"), ("a&amp;b", "#a&#38;b"), ("a", " #a "),
+            ("a", "blob:http://tauri.localhost/x#a"), ("ü", "#&#252;"),
+        ] {
+            assert!(circle(id, link).is_err(), "{id} {link}");
+            assert_eq!(svg(&format!("<g id='{id}'/><use href='{link}'/>")).map(|_| ()), Ok(()), "{id} {link}");
+        }
+        // Those cannot be told, so they are taken for the worst.
+        for link in ["#%61", "#a&#10;b", "#&yok;", "#a b"] {
+            assert!(circle("a", link).is_err(), "{link}");
+        }
+        assert!(svg("<g id='&yok;'/><use href='#a'/>").is_err());
+        for name in ["href", "xlink:href", "&#104;ref"] {
+            let animated = |element: &str| svg(&format!("<{element}><set attributeName='{name}' to='#a'/></{element}>"));
+            assert!(animated("use").is_err(), "{name}");
+            assert!(animated("image").is_ok(), "{name}");
+        }
+        assert!(svg("<use><set attributeName='x' to='1'/></use>").is_ok());
+        let foreign = |encoding: &str| {
+            let text = format!("<?xml version='1.0' encoding='{encoding}'?><svg ><g id='ü'/><use href='#ü'/></svg>");
+            check("svg", text.into_bytes()).is_ok()
+        };
+        assert_eq!([foreign("UTF-8"), foreign("gbk")], [true, false]);
+        // An id has nothing to do with links to others, and without a link it does not matter.
+        for id in ["R&amp;D", "R&#38;D", "K&#252;che", "a b"] {
+            assert!(svg(&format!("<path id='{id}'/><path id='icon'/><use href='#icon'/>")).is_ok(), "{id}");
+        }
+        assert!(svg("<path id='&yok;'/><a href='#%61'/>").is_ok());
     }
 
     #[test]
     fn an_svg_with_plain_uses_is_accepted() {
         for inside in [
-            "<use/>", "<use href='#yok'/>", "<use href='#yok'></use>", "<used id='a'/>",
+            "<use/>", "<path id='a'/><use href='#a' xlink:href='#a'/>", "<use href='#yok'/>", "<use href='#yok'></use>", "<used id='a'/>",
             "<defs><symbol id='a'><path d='M0 0'/></symbol></defs><use xlink:href='#a' x='1'/><use href=\"#a\"/>",
             "<!-- <use href='#a'> --><style><![CDATA[ a > b { } <use ]]></style><g id='a'><g/></g><use href='#a'/>",
         ] {
@@ -745,7 +906,49 @@ mod tests {
     }
 
     #[test]
-    fn an_added_mascot_with_a_bad_file_is_not_listed() {
+    fn an_added_mascot_that_is_refused_by_now_stays_in_the_list_until_it_is_removed() {
+        let folder = Folder::new("refused");
+        let root = &folder.0;
+        let id = add(root, "Ad", &draft(&[("main", png("1"))])).unwrap();
+        let work = root.join(&id).join("work.png");
+        assert!(usable(root, &id));
+        assert_eq!(list(root)[0].unusable, None);
+        let large = [PNG, &vec![0; LIMIT as usize]].concat();
+        for (bytes, reason) in [(&png_of(SIDE + 1, 1)[..], "4096"), (b"<html>", "PNG değil"), (&large, "5 MB")] {
+            std::fs::write(&work, bytes).unwrap();
+            let listed = list(root);
+            assert_eq!((listed.len(), &listed[0].id, listed[0].name.as_str()), (1, &id, "Ad"));
+            assert!(listed[0].unusable.as_ref().unwrap().contains(reason), "{listed:?}");
+            // Not shown, like one that is missing, and not deleted either.
+            assert!(!usable(root, &id));
+            assert_eq!(load(&root.join(&id), "wait"), Ok(None));
+            assert!(work.exists());
+        }
+        // One with entities, as 0.8.0 took it.
+        std::fs::remove_file(&work).unwrap();
+        std::fs::write(root.join(&id).join("work.svg"), "<!DOCTYPE svg [ <!ENTITY a \"b\"> ]><svg />").unwrap();
+        assert!(list(root)[0].unusable.as_ref().unwrap().contains("ENTITY"));
+        // Another mood does not matter for that.
+        std::fs::write(&work, PNG).unwrap();
+        std::fs::write(root.join(&id).join("wait.png"), "<html>").unwrap();
+        assert_eq!(list(root)[0].unusable, None);
+        std::fs::write(&work, "<html>").unwrap();
+        remove(root, &id).unwrap();
+        assert!(list(root).is_empty() && !root.join(&id).exists());
+    }
+
+    #[test]
+    fn a_mascot_that_cannot_be_read_right_now_is_not_called_unusable() {
+        let folder = Folder::new("busy");
+        let id = add(&folder.0, "Ad", &draft(&[("main", png("1"))])).unwrap();
+        let path = folder.0.join(&id).join("work.png");
+        let _lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(path).unwrap();
+        assert_eq!(list(&folder.0), [Added { id: id.clone(), name: "Ad".into(), unusable: None }]);
+        assert!(usable(&folder.0, &id));
+    }
+
+    #[test]
+    fn a_folder_without_a_name_or_a_picture_is_no_mascot() {
         let folder = Folder::new("bad-added");
         let id = add(&folder.0, "Ad", &draft(&[("main", png("1"))])).unwrap();
         let about = folder.0.join(&id).join(ABOUT);
@@ -755,7 +958,7 @@ mod tests {
         std::fs::write(&about, [&good[..], &vec![b' '; ABOUT_LIMIT as usize]].concat()).unwrap();
         assert!(list(&folder.0).is_empty());
         std::fs::write(&about, good).unwrap();
-        std::fs::write(folder.0.join(&id).join("work.png"), "<html>").unwrap();
+        std::fs::remove_file(folder.0.join(&id).join("work.png")).unwrap();
         assert!(list(&folder.0).is_empty());
     }
 
@@ -765,7 +968,7 @@ mod tests {
         // Each of these takes six bytes in JSON or four as it is.
         for name in ["\u{10ffff}".repeat(60), "\"".repeat(60)] {
             let id = add(&folder.0, &name, &draft(&[("main", png("1"))])).unwrap();
-            assert!(about(&folder.0, &id).is_some());
+            assert!(usable(&folder.0, &id));
         }
     }
 
@@ -796,7 +999,7 @@ mod tests {
         let path = folder.0.join("work.png");
         reparse_point(&path);
         assert!(path.symlink_metadata().unwrap().file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0);
-        assert_eq!(stored(&path, LIMIT).unwrap(), None);
+        assert!(stored(&path, LIMIT).unwrap().unwrap_err().contains("bağlantı"));
         assert_eq!(load(&folder.0, "work"), Ok(None));
     }
 
@@ -807,13 +1010,13 @@ mod tests {
         std::fs::create_dir(&inside).unwrap();
         let target = folder.0.join("baska.png");
         std::fs::write(&target, PNG).unwrap();
-        assert!(stored(&target, LIMIT).unwrap().is_some());
+        assert!(stored(&target, LIMIT).unwrap().is_ok());
         // A link to a file takes rights that not every user has.
         if let Err(error) = std::os::windows::fs::symlink_file(&target, inside.join("work.png")) {
             assert_eq!(error.raw_os_error(), Some(1314), "{error}");
             return;
         }
-        assert_eq!(stored(&inside.join("work.png"), LIMIT).unwrap(), None);
+        assert!(stored(&inside.join("work.png"), LIMIT).unwrap().is_err());
         assert_eq!(load(&inside, "work"), Ok(None));
         assert!(!has_pictures(&inside));
     }
@@ -897,7 +1100,7 @@ mod tests {
         assert_eq!(names, [(first.clone(), "..\\..\\ kötü ad".into()), (second.clone(), "Maskotum".into())]);
         remove(&folder.0, &first).unwrap();
         assert_eq!(list(&folder.0).len(), 1);
-        assert!(about(&folder.0, &first).is_none() && about(&folder.0, &second).is_some());
+        assert!(!usable(&folder.0, &first) && usable(&folder.0, &second));
         assert!(list(Path::new("yok")).is_empty());
     }
 

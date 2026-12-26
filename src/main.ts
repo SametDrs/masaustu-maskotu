@@ -14,7 +14,7 @@ import { kindOf, knock } from "./knock";
 import { latest } from "./latest";
 import { AWAKE_FOR, type Occasion, recordLine, Shake, Speaker, wakeAfter } from "./lines";
 import { Train } from "./train";
-import { emptyBelow, floats, mascotUrl, pictureFor, working, type Mood } from "./mascot";
+import { emptyBelow, floats, loaded, mascotUrl, Persistent, pictureFor, standIn, working, type Mascot, type Mood } from "./mascot";
 import { bearsMenu, Menu, RightClick, type Act } from "./menu";
 import {
   away, fall, flee, offScreen, opensChute, pace, step, stroll, strollX as strollTarget, targetPose,
@@ -116,6 +116,8 @@ let queue: Promise<unknown> = Promise.resolve();
 const knocked = new Map<number, number>();
 let sentHitbox = JSON.stringify({ rect: null, card: null, balloon: null });
 let wanted = "";
+const pictures = new Persistent();
+let shownOf: Mascot | undefined; // whose own picture is on screen; none for one that stands in
 const jobs = new Jobs();
 let jobTimer: number | undefined; // until the next job may show
 let audio: AudioContext | undefined;
@@ -710,20 +712,24 @@ async function showImage() {
   const { mood, stage } = current.view;
   // Every mascot, the user's own too, has its eyes closed in the sleeping picture.
   const picture = poke.hurt ? "failed" : petted ? "sleep" : awake ? "done" : pictureFor(mood, stage, jobs.shown);
-  const key = `${mascot()}/${picture}`;
+  const of = mascot();
+  const key = `${of}/${picture}`;
   if (key === wanted) return;
   const [before, shownAs] = wanted.split("/");
-  const onlyJob = before === mascot() && working(shownAs) && working(picture);
+  const onlyJob = before === of && working(shownAs) && working(picture);
   wanted = key;
-  const next = new Image();
-  next.src = await mascotUrl(mascot(), picture);
-  if (key !== wanted) return;
-  if (next.src === image.src) {
+  // One that cannot be read is asked for again now and then, for as long as it is wanted.
+  const next = await pictures.get(async () => loaded(await mascotUrl(of, picture)), () => {
     creature.classList.remove("changing"); // the change before this one may have begun
+    const url = standIn(shownOf, of, picture);
+    if (url) void loaded(url).then((other) => key === wanted && shownOf !== of && put(other)).catch(console.error);
+  });
+  if (!next || key !== wanted) return;
+  if (next.src === image.src) {
+    shownOf = of;
+    creature.classList.remove("changing"); // as above
     return;
   }
-  await next.decode();
-  if (key !== wanted) return;
   // From one job to the next it just changes: that happens often.
   if (reducedMotion.matches && !onlyJob) {
     // Without movement to cover the change, the pictures fade.
@@ -731,6 +737,12 @@ async function showImage() {
     await new Promise((resolve) => setTimeout(resolve, 150));
     if (key !== wanted) return; // the newer change ends the fade
   }
+  put(next, of);
+}
+
+/** Puts a loaded picture on screen. `of`: the mascot it belongs to, unless it only stands in. */
+function put(next: HTMLImageElement, of?: Mascot) {
+  shownOf = of;
   feet = emptyBelow(next);
   image.src = next.src;
   // The same file with its `look` part shown: the glance over the shoulder.
@@ -881,8 +893,9 @@ function freeze() {
 }
 
 /** The summary was clicked: opens the card where the creature is, and leaves the alert as it is. */
-function summon() {
+function summon(fromBalloon = false) {
   if (listing || !current.visible || hint() || holding !== undefined || airborne()) return;
+  if (fromBalloon) card.guard();
   summoned = Infinity;
   freeze();
   list();
@@ -1346,10 +1359,11 @@ function show(payload: Payload) {
   if (view.stage !== "calm" || !payload.visible) interrupt();
   else if (hinted) settle();
   else doze();
+  // Before the two below, which send it on its way: it must not knock where the last alert was.
+  if (anchor?.alert !== view.alert || !away(view.stage)) anchor = undefined;
   if (!cardFits()) closeCard();
   if (!bearsMenu(payload.visible, view, menuCause)) closeMenu();
   if (!card.element.hidden) told();
-  if (anchor?.alert !== view.alert || !away(view.stage)) anchor = undefined;
   if (away(view.stage)) strollX = undefined; // it returns home, not to its last stroll
   creature.dataset.mood = view.mood;
   creature.dataset.stage = view.stage;
@@ -1432,7 +1446,7 @@ function clickBalloon(on: "card" | "settings" | Alert) {
   if (on === "settings") return meet();
   if (on !== "card") return answer(on.session);
   visit.here(performance.now()); // the card comes up under the pointer
-  summon();
+  summon(true);
 }
 
 function snooze(alert: Alert) {

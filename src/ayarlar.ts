@@ -7,7 +7,7 @@ import { sample } from "./knock";
 import { lastEvent } from "./last-event";
 import { latest } from "./latest";
 import { clean, type Occasion } from "./lines";
-import { mascotUrl, type Mascot } from "./mascot";
+import { mascotUrl, Persistent, standIn, type Mascot } from "./mascot";
 import { apart, type Patience, type Settings } from "./settings";
 import { loudness } from "./surroundings";
 
@@ -57,11 +57,21 @@ function make<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", tex
   return made;
 }
 
-function picture(url: Promise<string> | string) {
+function picture(url?: string) {
   const image = make("img");
   image.alt = "";
   image.draggable = false;
-  void Promise.resolve(url).then((src) => (image.src = src)).catch(console.error);
+  if (url) image.src = url;
+  return image;
+}
+
+/** The mascot at work; a built-in one while its own picture cannot be read. */
+function portrait(id: Mascot) {
+  const image = picture();
+  const show = (url: string | undefined) => {
+    if (url) image.src = url;
+  };
+  void new Persistent().get(() => mascotUrl(id, "work"), () => show(standIn(undefined, id, "work"))).then(show);
   return image;
 }
 
@@ -87,7 +97,7 @@ function tile(id: Mascot, name: string, removable: boolean) {
   const face = make("span", "tile");
   const text = make("span", "", name);
   text.title = name;
-  face.append(picture(mascotUrl(id, "work")), text);
+  face.append(portrait(id), text);
   label.append(input, face);
   box.append(label);
   if (removable) box.append(cross(`${name} maskotunu kaldır`, () => askRemove(id, name)));

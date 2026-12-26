@@ -1,4 +1,5 @@
 import "./card.css";
+import { FRESH } from "./balloon";
 import type { Screen, Spot } from "./motion";
 import { bellLabel, FOOT, label, moor, Press, steady, time, unheard, type Bell, type Row, type Shown } from "./sessions";
 
@@ -46,6 +47,9 @@ export class Card {
   private shown: Shown[] = []; // for as long as the card is open, and so are these
   private moored: (ReturnType<typeof moor> & { on: string }) | undefined;
   private press = new Press<Row[]>((rows) => this.draw(rows));
+  private guarded = false; // a click on the balloon opens it
+  private since = 0; // when it opened
+  private early = false; // the last press came too soon to count
 
   /** `rung`: the bell of a session was clicked. `late`: the card changed by itself, so its place may
    *  have to. */
@@ -60,6 +64,7 @@ export class Card {
     this.element.append(this.list);
     document.body.append(this.element);
     this.list.addEventListener("pointerdown", (event) => {
+      this.early = this.guarded && performance.now() - this.since < FRESH;
       if ((event.target as Element).closest("button")) this.press.down();
     });
     // The click comes right after these, and still needs its row.
@@ -68,7 +73,13 @@ export class Card {
     }
   }
 
+  /** It opens where the balloon was: the second press of a double click there is for no row. */
+  guard() {
+    this.guarded = true;
+  }
+
   show(rows: Row[]) {
+    if (this.element.hidden) this.since = performance.now();
     this.element.hidden = false;
     this.press.show(rows);
   }
@@ -108,7 +119,7 @@ export class Card {
       line.className = row.gone ? "row gone" : unheard(row) ? "row unheard" : "row";
       let session: HTMLElement;
       if (row.window) {
-        session = button("session", () => this.picked(row.session));
+        session = button("session", () => this.early || this.picked(row.session));
       } else {
         session = cell("session", "");
         if (!row.gone) session.title = "Penceresi bulunamadı";
@@ -118,7 +129,7 @@ export class Card {
       line.append(session);
       if (row.gone) return line;
       // Beside the session and not in it, so a click is only for one of them.
-      const bell = button(`bell ${row.bell}`, () => this.rung(row.session));
+      const bell = button(`bell ${row.bell}`, () => this.early || this.rung(row.session));
       bell.innerHTML = PICTURES[row.bell];
       bell.title = bellLabel(row);
       bell.ariaLabel = `${row.project}: ${bellLabel(row)}`;
@@ -130,6 +141,7 @@ export class Card {
 
   hide() {
     this.element.hidden = true;
+    this.guarded = this.early = false;
     this.press.forget();
     this.drawn = "";
     this.shown = [];

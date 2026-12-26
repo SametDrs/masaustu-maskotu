@@ -49,6 +49,7 @@ export const fileUrl = (file: File) =>
 
 /** Havai and the agy mascot float, all others walk. */
 export const floats = (mascot: Mascot) => mascot === "havai" || mascot === "agy";
+const builtIn = (mascot: Mascot, picture: Picture) => `/${floats(mascot) ? "havai" : "pitir"}/${picture}.svg`;
 const urls = new Map<string, Promise<string>>();
 
 async function load(mascot: Mascot, picture: Picture): Promise<string> {
@@ -59,7 +60,7 @@ async function load(mascot: Mascot, picture: Picture): Promise<string> {
     if (file && picture !== "work" && working(picture) && same(file, await read("work"))) return mascotUrl(mascot, "work");
     if (file) return fileUrl(file);
   }
-  return `/${floats(mascot) ? "havai" : "pitir"}/${picture}.svg`;
+  return builtIn(mascot, picture);
 }
 
 /** The mascot's own image if there is one, otherwise the built-in one. */
@@ -74,6 +75,42 @@ export function mascotUrl(mascot: Mascot, picture: Picture): Promise<string> {
     if (urls.get(key) === url) urls.delete(key);
   });
   return url;
+}
+
+export const RETRY = 5000; // ms between two tries for a picture that cannot be read
+
+/** Asks for a picture until it comes, or until another one is asked for: then it gives nothing. */
+export class Persistent {
+  private turn = 0;
+
+  /** `failed`: it did not come this time. */
+  async get<T>(load: () => Promise<T>, failed: () => void): Promise<T | undefined> {
+    const turn = ++this.turn;
+    while (turn === this.turn) {
+      try {
+        const got = await load();
+        return turn === this.turn ? got : undefined;
+      } catch (error) {
+        console.error(error);
+      }
+      if (turn !== this.turn) return;
+      failed();
+      await new Promise((resolve) => setTimeout(resolve, RETRY));
+    }
+  }
+}
+
+/** What to show while a picture cannot be read. Nothing new, if what is there is a picture of the same
+ *  mascot, `shown`. */
+export const standIn = (shown: Mascot | undefined, mascot: Mascot, picture: Picture) =>
+  shown === mascot ? undefined : builtIn(mascot, picture);
+
+/** Rejects if it is no picture. */
+export async function loaded(url: string): Promise<HTMLImageElement> {
+  const image = new Image();
+  image.src = url;
+  await image.decode();
+  return image;
 }
 
 /** Empty share of a square box below the lowest opaque pixel, with the image resting on its bottom. */

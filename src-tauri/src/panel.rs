@@ -197,10 +197,10 @@ pub fn ready(app: AppHandle, store: State<'_, Store>, link: State<'_, Link>) {
     link.ready();
 }
 
-/// Empty if the built-in picture is to be used.
+/// Empty if the built-in picture is to be used, an error if there is one that cannot be read.
 #[tauri::command(async)]
-pub fn custom_mascot(app: AppHandle, mascot: &str, mood: &str) -> Response {
-    Response::new(Picture::pack(mascot::picture(&app, mascot, mood)))
+pub fn custom_mascot(app: AppHandle, mascot: &str, mood: &str) -> Result<Response, String> {
+    Ok(Response::new(Picture::pack(mascot::picture(&app, mascot, mood)?)))
 }
 
 /// The creature was clicked under the balloon that says nothing is linked.

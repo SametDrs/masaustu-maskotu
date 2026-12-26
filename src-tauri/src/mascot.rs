@@ -217,9 +217,18 @@ fn find(folder: &Path, mood: &str) -> Option<(usize, PathBuf)> {
     })
 }
 
-fn load(folder: &Path, mood: &str) -> Option<Picture> {
-    let (kind, path) = find(folder, mood)?;
-    Some(Picture { kind, bytes: std::fs::read(path).ok()? })
+/// `None` if there is no such file; an error if there is one that cannot be read, maybe only for now.
+fn load(folder: &Path, mood: &str) -> Result<Option<Picture>, String> {
+    let Some((kind, path)) = find(folder, mood) else { return Ok(None) };
+    let bytes = std::fs::read(path).map_err(|e| format!("Görsel okunamadı ({e})."))?;
+    Ok(Some(Picture { kind, bytes }))
+}
+
+/// The one in the first of the roots that has the mascot.
+fn first_picture<'a>(
+    mut roots: impl Iterator<Item = &'a PathBuf>, name: &str, mood: &str,
+) -> Result<Option<Picture>, String> {
+    roots.find_map(|root| load(&root.join(name), mood).transpose()).transpose()
 }
 
 fn has_pictures(folder: &Path) -> bool {
@@ -282,18 +291,19 @@ fn is_picture(name: &str) -> bool {
     MOODS.contains(&name) || JOBS.contains(&name)
 }
 
-/// The picture of a mascot that is not built in, read at runtime. `None` means use the built-in.
-pub fn picture(app: &AppHandle, id: &str, mood: &str) -> Option<Picture> {
+/// The picture of a mascot that is not built in, read at runtime. `None` means use the built-in; after an
+/// error the page asks again.
+pub fn picture(app: &AppHandle, id: &str, mood: &str) -> Result<Option<Picture>, String> {
     if !is_picture(mood) {
-        return None;
+        return Ok(None);
     }
     let own = match id {
         OWN => "claude",
         "agy" => "agy",
-        _ if is_added(id) => return load(&added_root(app).ok()?.join(id), mood),
-        _ => return None,
+        _ if is_added(id) => return load(&added_root(app)?.join(id), mood),
+        _ => return Ok(None),
     };
-    own_roots(app).iter().find_map(|(root, _)| load(&root.join(own), mood))
+    first_picture(own_roots(app).iter().map(|(root, _)| root), own, mood)
 }
 
 #[cfg(test)]
@@ -337,14 +347,35 @@ mod tests {
     fn mascot_order_and_fallback() {
         let folder = std::env::temp_dir().join(format!("mascot-test-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
-        assert!(load(&folder, "wait").is_none());
+        assert!(load(&folder, "wait").unwrap().is_none());
         std::fs::write(folder.join("work.webp"), "w").unwrap();
-        assert_eq!(TYPES[load(&folder, "wait").unwrap().kind], "webp");
+        assert_eq!(TYPES[load(&folder, "wait").unwrap().unwrap().kind], "webp");
         std::fs::write(folder.join("wait.png"), "p").unwrap();
-        assert_eq!(TYPES[load(&folder, "wait").unwrap().kind], "png");
+        assert_eq!(TYPES[load(&folder, "wait").unwrap().unwrap().kind], "png");
         std::fs::write(folder.join("wait.svg"), "s").unwrap();
-        assert_eq!(load(&folder, "wait").unwrap().bytes, b"s");
+        assert_eq!(load(&folder, "wait").unwrap().unwrap().bytes, b"s");
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_picture_that_is_there_but_cannot_be_read_is_an_error() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (data, installed) = (Folder::new("locked"), Folder::new("behind"));
+        let roots = [data.0.clone(), installed.0.clone()];
+        let shown = |mood| first_picture(roots.iter(), "claude", mood);
+        assert_eq!(shown("wait"), Ok(None));
+        for (root, mark) in roots.iter().zip(["1", "2"]) {
+            std::fs::create_dir(root.join("claude")).unwrap();
+            std::fs::write(root.join("claude/work.png"), png(mark).bytes).unwrap();
+        }
+        let path = roots[0].join("claude/work.png");
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+        // Neither missing nor replaced by the mascot behind it: the page is to ask again.
+        assert!(shown("work").is_err() && shown("wait").is_err());
+        drop(lock);
+        assert_eq!(shown("wait"), Ok(Some(png("1"))));
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(shown("wait"), Ok(Some(png("2"))));
     }
 
     #[test]
@@ -408,7 +439,7 @@ mod tests {
             let folder = Folder::new(&format!("one-{slot}"));
             let id = add(&folder.0, "Ad", &draft(&[(slot, png("1"))])).unwrap();
             for mood in MOODS {
-                assert_eq!(load(&folder.0.join(&id), mood), Some(png("1")), "{slot} {mood}");
+                assert_eq!(load(&folder.0.join(&id), mood), Ok(Some(png("1"))), "{slot} {mood}");
             }
         }
         assert!(add(Path::new("yok"), "Ad", &Draft::default()).is_err());
@@ -422,10 +453,10 @@ mod tests {
         let folder = folder.0.join(&id);
         for job in JOBS {
             assert!(is_picture(job) && Draft::slot(job).is_err());
-            assert_eq!(load(&folder, job), Some(png("w")), "{job}");
+            assert_eq!(load(&folder, job), Ok(Some(png("w"))), "{job}");
         }
         std::fs::write(folder.join("run.png"), png("r").bytes).unwrap();
-        assert_eq!([load(&folder, "run"), load(&folder, "read")], [Some(png("r")), Some(png("w"))]);
+        assert_eq!([load(&folder, "run"), load(&folder, "read")], [Ok(Some(png("r"))), Ok(Some(png("w")))]);
     }
 
     #[test]
@@ -433,7 +464,7 @@ mod tests {
         let folder = Folder::new("main");
         let picked = draft(&[("main", png("m")), ("work", png("w")), ("done", png("d"))]);
         let id = add(&folder.0, "Ad", &picked).unwrap();
-        let shown = |mood| load(&folder.0.join(&id), mood).unwrap();
+        let shown = |mood| load(&folder.0.join(&id), mood).unwrap().unwrap();
         assert_eq!([shown("sleep"), shown("wait")], [png("m"), png("m")]);
         assert_eq!([shown("work"), shown("done")], [png("w"), png("d")]);
         // Left out, so the page replaces them with `wait`.

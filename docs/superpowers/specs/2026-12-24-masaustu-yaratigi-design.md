@@ -113,7 +113,7 @@ Samet istedi (2026-12-25): uzun süre bakılmayınca maskot farklı animasyonlar
 ## Ayarlar penceresi
 Samet istedi (2026-12-25). Tepsi menüsündeki **Ayarlar** ile açılır, değişiklik hemen uygulanır ve saklanır.
 
-- Maskot: yerleşik olanlar, pakettekiler (**Claude**) ya da veri klasöründeki kendi görsellerin (**Benim**) ve kullanıcının eklediği SVG, PNG ya da WebP görseller. Tek görsel yeter. Okunamayan görsel bir sonraki istekte yeniden denenir (0.8.0).
+- Maskot: yerleşik olanlar, pakettekiler (**Claude**) ya da veri klasöründeki kendi görsellerin (**Benim**) ve kullanıcının eklediği SVG, PNG ya da WebP görseller. Tek görsel yeter. Var olan ama okunamayan görsel birkaç saniyede bir yeniden denenir; o sırada aynı maskotun önceki görseli, yoksa yerleşik maskot görünür (0.8.0).
 - Ses: açık/kapalı ve düzey.
 - Videoyu durdur: kapalıysa videoya hiç dokunulmaz.
 - Sabır: Sakin süreleri ikiye katlar, Aceleci yarıya indirir.
@@ -206,7 +206,8 @@ Balon tıklaması:
 - Özet balonu oturum kartını açar. Birkaç oturumu anlattığı için düğmesi yoktur; 15 saniye sonra uyarının kendi balonu düğmesiyle döner.
 - Tanışma balonu Ayarlar'ı açar. Denemenin balonunda düğme, menüsünde erteleme satırı yoktur.
 - Sohbet, dövme cümleleri ve "sekmesine bak" ipucu tıklamayı geçirir.
-- Yeni çıkan ya da başka bir uyarıya geçen balon 0,4 saniye tıklama saymaz: çift tıklama sıradaki uyarıyı görülmeden kapatmasın.
+- Yeni çıkan ya da başka bir uyarıya geçen balon 0,4 saniye tıklama saymaz: çift tıklama sıradaki uyarıyı görülmeden kapatmasın. Özet balonundan açılan kart da ilk 0,4 saniye satır ve zil tıklaması saymaz.
+- Balonun bir yerinde basıp düğmesinde bırakmak ya da tersi tıklama sayılmaz.
 - Tıklama alanı yalnızca görünen balon ya da menü kadar büyür, kapanınca hemen küçülür.
 
 ## Dövme tepkileri

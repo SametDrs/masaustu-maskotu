@@ -1,5 +1,10 @@
-import { expect, test } from "vitest";
-import { customFile, floats, pictureFor, unpack, working, type Picture } from "./mascot";
+import { afterEach, expect, test, vi } from "vitest";
+import { customFile, floats, Persistent, pictureFor, RETRY, standIn, unpack, working, type Picture } from "./mascot";
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 /** A mascot folder as the app reads it: a missing picture is answered with `work`. */
 const folder = (...names: Picture[]) => async (picture: Picture) => {
@@ -34,6 +39,42 @@ test("own_mascot_is_never_asked_for_failed", async () => {
   expect(asked).toEqual(["wait"]);
   expect(await read("failed", "work")).toBe("work");
   expect(await read("failed")).toBe(null);
+});
+
+test("a_failed_picture_is_asked_for_again_but_only_now_and_then", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const pictures = new Persistent();
+  const [load, failed, got] = [vi.fn(async () => "url"), vi.fn(), vi.fn()];
+  load.mockRejectedValueOnce("okunamadı").mockRejectedValueOnce("okunamadı");
+  void pictures.get(load, failed).then(got);
+  await vi.advanceTimersByTimeAsync(RETRY - 1);
+  expect([load.mock.calls.length, failed.mock.calls.length]).toEqual([1, 1]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect([load.mock.calls.length, failed.mock.calls.length, got.mock.calls.length]).toEqual([2, 2, 0]);
+  await vi.advanceTimersByTimeAsync(RETRY);
+  expect(got.mock.calls).toEqual([["url"]]);
+  await vi.advanceTimersByTimeAsync(10 * RETRY);
+  expect(load).toHaveBeenCalledTimes(3);
+});
+
+test("a_picture_nobody_wants_any_more_is_not_asked_for_again", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const pictures = new Persistent();
+  const [broken, failed] = [vi.fn(() => Promise.reject("okunamadı")), vi.fn()];
+  const first = pictures.get(broken, failed);
+  const second = pictures.get(async () => "url", failed);
+  expect(await second).toBe("url");
+  await vi.advanceTimersByTimeAsync(10 * RETRY);
+  expect(await first).toBeUndefined();
+  expect([broken.mock.calls.length, failed.mock.calls.length]).toEqual([1, 0]);
+});
+
+test("while_a_picture_fails_the_one_before_stays_or_a_built_in_one_comes", () => {
+  expect(standIn("benim", "benim", "wait")).toBeUndefined();
+  expect(standIn(undefined, "benim", "wait")).toBe("/pitir/wait.svg");
+  expect(standIn("benim", "agy", "wait")).toBe("/havai/wait.svg"); // never the face of another
 });
 
 test("picture_follows_the_stage", () => {

@@ -1,7 +1,7 @@
 /** Draws the little ones; helpers.ts decides how many and where. Frames run only until all of them
  *  stand where they belong. */
 import { lag, more, row, shown, toward, Trail } from "./helpers";
-import { emptyBelow, mascotUrl, type Mascot } from "./mascot";
+import { emptyBelow, loaded, mascotUrl, Persistent, standIn, type Mascot } from "./mascot";
 import type { Pose, Screen, Side, Spot } from "./motion";
 
 type State = {
@@ -30,6 +30,7 @@ export class Train {
   private last = 0;
   private more = 0;
   private kind: Mascot | undefined;
+  private pictures = new Persistent();
   private url = "";
   private feet = 0;
 
@@ -115,16 +116,20 @@ export class Train {
   private picture(mascot: Mascot) {
     if (mascot === this.kind) return;
     this.kind = mascot;
-    void (async () => {
-      const image = new Image();
-      image.src = await mascotUrl(mascot, "work");
-      await image.decode();
-      if (mascot !== this.kind) return;
+    const use = (image: HTMLImageElement | undefined) => {
+      if (!image || mascot !== this.kind) return;
       this.url = image.src;
       this.feet = emptyBelow(image);
       for (const little of this.live) little.image.src = this.url;
       if (this.state) this.update(this.state);
-    })().catch(console.error);
+    };
+    let shown: Mascot | undefined; // none of this mascot yet
+    const failed = () => {
+      const url = standIn(shown, mascot, "work");
+      shown = mascot;
+      if (url) void loaded(url).then(use).catch(console.error);
+    };
+    void this.pictures.get(async () => loaded(await mascotUrl(mascot, "work")), failed).then(use).catch(console.error);
   }
 
   /** Says whether all of them have arrived. */

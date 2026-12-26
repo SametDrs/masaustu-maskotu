@@ -100,10 +100,12 @@ function balloon() {
     },
     settle: () => vi.advanceTimersByTime(FRESH),
     down: (target: Fake, button = 0) => element.listeners.get("pointerdown")!({ target, button }),
-    /** The button is let go over `target`, or outside the balloon. */
-    up(target?: Fake) {
+    /** The button is let go over `target`, or outside the balloon. The click goes to what holds both ends
+     *  of the press. */
+    up(target?: Fake, holder = target) {
+      if (target) element.listeners.get("pointerup")!({ target });
       page.get("pointerup")!();
-      if (target) element.listeners.get("click")!({ target });
+      if (target) element.listeners.get("click")!({ target: holder });
       vi.advanceTimersByTime(0);
     },
   };
@@ -155,6 +157,21 @@ test("a_press_let_go_elsewhere_or_with_another_button_is_no_click", () => {
   up(element);
   up(button); // pressed on something else
   expect([clicked.mock.calls, snoozed.mock.calls]).toEqual([[], []]);
+});
+
+test("a_press_on_one_part_let_go_on_the_other_is_no_click", () => {
+  const { say, settle, down, up, words, button, element, clicked, snoozed } = balloon();
+  say(A);
+  settle();
+  for (const [from, to] of [[words, button], [element, button], [button, words], [button, element]]) {
+    down(from);
+    up(to, element);
+  }
+  expect([clicked.mock.calls, snoozed.mock.calls]).toEqual([[], []]);
+  // The words and the rim around them are one part.
+  down(words);
+  up(element, element);
+  expect(clicked.mock.calls).toEqual([[A.click]]);
 });
 
 test("nothing_moves_or_changes_during_a_press", () => {

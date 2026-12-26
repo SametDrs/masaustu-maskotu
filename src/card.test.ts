@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { FRESH } from "./balloon";
 import { Card } from "./card";
 import type { Screen } from "./motion";
 import type { Row } from "./sessions";
@@ -38,9 +39,22 @@ class Fake {
   }
 
   click() {
+    this.send("click");
+  }
+
+  /** The button of the mouse goes down here. */
+  down() {
+    this.send("pointerdown");
+  }
+
+  private send(event: string) {
     for (let at: Fake | undefined = this; at; at = at.parent) {
-      for (const [type, listener] of at.listeners) if (type === "click") listener({ target: this });
+      for (const [type, listener] of at.listeners) if (type === event) listener({ target: this });
     }
+  }
+
+  closest(tag: string): Fake | undefined {
+    return this.tag === tag ? this : this.parent?.closest(tag);
   }
 
   // The list as card.css has it: rows of 28 pixels, 4 around them and a border of 2.
@@ -82,7 +96,10 @@ beforeEach(() => {
   vi.stubGlobal("document", { createElement: (tag: string) => new Fake(tag), body: new Fake("body") });
   vi.stubGlobal("addEventListener", () => {});
 });
-afterEach(() => void vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 test("the_bell_and_the_session_of_a_row_are_clicked_apart", () => {
   const { picked, rung, page } = card([row("a"), row("b")]);
@@ -92,6 +109,36 @@ test("the_bell_and_the_session_of_a_row_are_clicked_apart", () => {
   page.all("session")[0].click();
   expect(picked.mock.calls).toEqual([["a"]]);
   expect(rung).toHaveBeenCalledTimes(1);
+});
+
+test("the_second_click_of_a_double_click_on_the_balloon_does_nothing_on_the_card", () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const { made, page, picked, rung } = card([row("a")]);
+  const press = (name: string, wait = 0) => {
+    const [button] = page.all(name);
+    button.down();
+    vi.advanceTimersByTime(wait);
+    button.click();
+  };
+  const count = () => [picked.mock.calls.length, rung.mock.calls.length];
+  made.hide();
+  made.guard();
+  vi.advanceTimersByTime(1000); // the app took its time to answer
+  made.show([row("a")]);
+  press("session");
+  press("bell");
+  vi.advanceTimersByTime(FRESH - 1);
+  made.show([row("a")]); // asked again meanwhile
+  press("session", 1000); // it is the press that came too soon
+  expect(count()).toEqual([0, 0]);
+  press("session");
+  press("bell");
+  expect(count()).toEqual([1, 1]);
+  // Opened by a resting hand, it takes a click at once.
+  made.hide();
+  made.show([row("a")]);
+  press("session");
+  expect(count()).toEqual([2, 1]);
 });
 
 test("a_session_without_a_window_still_has_its_bell", () => {

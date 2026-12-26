@@ -48,7 +48,8 @@ export class Balloon {
   private button = document.createElement("button");
   private drawn: Said = { text: "" };
   private since = 0; // when it began to be about that
-  private pressed: { said: Said; button: boolean } | undefined; // until the click, if any
+  // Until the click, if any: whether the press began on the button, and whether it ended there.
+  private pressed: { said: Said; button: boolean; up?: boolean } | undefined;
   private held = false; // the button of the mouse is down on it
   private at: Spot = { x: 0, y: 0 };
 
@@ -70,7 +71,11 @@ export class Balloon {
       this.pressed = { said: this.drawn, button: this.onButton(event) };
       this.held = true;
     });
-    element.addEventListener("click", (event) => this.click(this.onButton(event)));
+    // The click itself does not tell: it goes to what holds both ends of the press.
+    element.addEventListener("pointerup", (event) => {
+      if (this.pressed) this.pressed.up = this.onButton(event);
+    });
+    element.addEventListener("click", () => this.click());
     // The click comes right after these.
     for (const ending of ["pointerup", "pointercancel"]) addEventListener(ending, () => setTimeout(() => this.release()));
   }
@@ -113,13 +118,13 @@ export class Balloon {
 
   private onButton = (event: Event) => event.target === this.button;
 
-  private click(button: boolean) {
+  private click() {
     const { pressed } = this;
     this.pressed = undefined;
     // Pressed on one part and let go on the other is no click.
-    if (!pressed || pressed.button !== button) return;
+    if (!pressed || pressed.button !== pressed.up) return;
     const { click, later } = pressed.said;
-    if (button) {
+    if (pressed.button) {
       if (later) this.snoozed(later);
     } else if (click) {
       this.clicked(click);

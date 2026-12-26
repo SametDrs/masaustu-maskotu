@@ -2319,14 +2319,28 @@ fn listen(app: AppHandle, engine: Sender<Message>, heard: Arc<Heard>) {
     let (tx, rx) = tokio::sync::mpsc::channel(EVENTS);
     tauri::async_runtime::spawn(forward(rx, engine));
     tauri::async_runtime::spawn(async move {
-        if let Err(error) = server::serve(port, tx, heard).await {
-            eprintln!("port {port}: {error}");
-            notify(&app, format!("{port} numaralı port kullanılamıyor, uygulama kapanıyor."));
-            // The notification is sent in the background.
-            std::thread::sleep(Duration::from_secs(1));
-            app.exit(1);
+        match server::serve(port, tx, heard).await {
+            Ok(()) if first_relaunch() => app.request_restart(),
+            // The next session starts the app again.
+            Ok(()) => app.exit(0),
+            Err(error) => {
+                eprintln!("port {port}: {error}");
+                notify(&app, format!("{port} numaralı port kullanılamıyor, uygulama kapanıyor."));
+                // The notification is sent in the background.
+                std::thread::sleep(Duration::from_secs(1));
+                app.exit(1);
+            }
         }
     });
+}
+
+/// Whether this process may start the app once more, as the clock was set back during its own start.
+/// The new one inherits the answer, so there is never a third.
+fn first_relaunch() -> bool {
+    const RELAUNCHED: &str = "YARATIK_YENIDEN";
+    let first = std::env::var_os(RELAUNCHED).is_none();
+    std::env::set_var(RELAUNCHED, "1");
+    first
 }
 
 fn notify(app: &AppHandle, body: String) {
@@ -6999,5 +7013,12 @@ mod tests {
         assert!(!e.terminals["a"].pending);
         assert!(e.event(event("a", waiting()), Some(1), t).is_some());
         e.unasked("b", 1);
+    }
+
+    #[test]
+    fn the_app_starts_itself_again_only_once() {
+        assert!(first_relaunch());
+        // The new process has the variables of this one.
+        assert!(!first_relaunch() && !first_relaunch());
     }
 }

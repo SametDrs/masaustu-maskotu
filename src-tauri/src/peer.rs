@@ -17,7 +17,6 @@ use windows::Win32::NetworkManagement::IpHelper::{
 };
 use windows::Win32::Networking::WinSock::AF_INET;
 use windows::Win32::Security::{GetLengthSid, GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
-use windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -45,17 +44,12 @@ pub fn is_the_app(connection: &TcpStream) -> bool {
     known().is_some()
 }
 
-/// Whether the clock was set back to before this process began. What we open now would be older than
-/// we are, so `is_the_app` would not take it for ours, however long we run.
-pub fn clock_is_behind() -> bool {
-    Process::own().created().is_some_and(|created| now() < created)
-}
-
-/// The time on the clock that processes and sockets are dated by.
-fn now() -> u64 {
-    // SAFETY: no preconditions.
-    let time = unsafe { GetSystemTimePreciseAsFileTime() };
-    u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime)
+/// When this process opened that port, and when it began. If the clock was set back in between, the
+/// port is the older one, and `is_the_app` will not take it for ours, however long we run.
+pub fn dates(port: u16) -> Option<(u64, u64)> {
+    let (sockets, own) = (sockets()?, std::process::id());
+    let door = sockets.iter().find(|s| s.listens && s.port == port && s.pid == own)?;
+    Some((door.since, Process::own().created()?))
 }
 
 /// An end of a connection on 127.0.0.1, or a socket there that waits for some.
@@ -229,6 +223,14 @@ fn same_file(a: &OsString, b: &OsString) -> bool {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+    use windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
+
+    /// The time on the clock that processes and sockets are dated by.
+    fn now() -> u64 {
+        // SAFETY: no preconditions.
+        let time = unsafe { GetSystemTimePreciseAsFileTime() };
+        u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime)
+    }
 
     fn socket(listens: bool, port: u16, to: u16, pid: u32, since: u64) -> Socket {
         Socket { listens, port, to, pid, since }
@@ -292,7 +294,8 @@ mod tests {
     /// A socket or a process that was dated by the last tick only could seem older than it is.
     #[test]
     fn all_are_dated_to_the_moment_by_the_same_clock() {
-        assert!(!clock_is_behind() && Process::own().created().unwrap() < now());
+        let created = Process::own().created().unwrap();
+        assert!(created < now());
         for _ in 0..20 {
             let before = now();
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -303,6 +306,10 @@ mod tests {
             let made: Vec<_> = sockets.iter().filter(|s| s.port == port || s.to == port).collect();
             let wrong: Vec<_> = made.iter().filter(|s| !(before..=after).contains(&s.since)).collect();
             assert!(made.len() == 3 && wrong.is_empty(), "{port} {before} {after} {made:?}");
+            let door = made.iter().find(|s| s.listens).unwrap();
+            assert_eq!(dates(port), Some((door.since, created)));
+            drop(listener);
+            assert_eq!(dates(port), None);
         }
     }
 

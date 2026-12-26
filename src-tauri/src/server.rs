@@ -52,8 +52,9 @@ const STRANGERS: usize = 4;
 const CROWD: usize = 256;
 /// The pause before the next look while strangers crowd the door. More of them come together then.
 const BREATH: Duration = Duration::from_millis(5);
-/// Time between looks at a clock that was set back while we started.
-const CLOCK_POLL: Duration = Duration::from_millis(100);
+/// How often, and how long apart, the port is opened again after the clock was set back.
+const TRIES: u32 = 20;
+const TRY_AGAIN: Duration = Duration::from_millis(100);
 /// How long a connection is listened to. Whoever has a hook for us sends it at once, and gives up on
 /// us after two seconds.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -241,14 +242,26 @@ impl AsyncWrite for Connection {
     }
 }
 
-/// Listens on `127.0.0.1:port`. Fails if the port is taken.
+/// Listens on `127.0.0.1:port`. Fails if the port is taken. Ends without an error only if the clock
+/// was set back so far that no relay would believe this process: a new one has to take over.
 pub async fn serve(port: u16, tx: Sender, heard: Arc<Heard>) -> io::Result<()> {
-    // No relay would believe that the port is ours otherwise.
-    while peer::clock_is_behind() {
-        sleep(CLOCK_POLL).await;
+    let Some(listener) = open(port, peer::dates).await? else { return Ok(()) };
+    serve_at(Door::new(listener)?, tx, heard).await
+}
+
+/// Opens the port, and once more as long as that is dated before the start of this process. `None` if
+/// the clock does not catch up soon. `dates`: `peer::dates`.
+async fn open(port: u16, dates: impl Fn(u16) -> Option<(u64, u64)>) -> io::Result<Option<TcpListener>> {
+    for _ in 0..TRIES {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+        // Not a look at the clock before: that can be set back until the very moment of opening.
+        if dates(listener.local_addr()?.port()).is_none_or(|(opened, began)| began <= opened) {
+            return Ok(Some(listener));
+        }
+        // Kept until then, or somebody else could take the port.
+        sleep(TRY_AGAIN).await;
     }
-    let door = Door::new(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?)?;
-    serve_at(door, tx, heard).await
+    Ok(None)
 }
 
 async fn serve_at(door: Door, tx: Sender, heard: Arc<Heard>) -> io::Result<()> {
@@ -823,5 +836,40 @@ mod tests {
         assert_eq!((read(5, BODY_LIMIT), read(6, BODY_LIMIT)), (Some(5), None));
         drop(others);
         assert_eq!(room.available_permits(), 3 * SMALL);
+    }
+
+    #[test]
+    fn a_clock_that_was_set_back_is_waited_for_but_not_for_ever() {
+        let runtime = Runtime::new().unwrap();
+        let free = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        // The process began at 1000 on a clock in milliseconds, which was set back right after that.
+        let open_after = |back: u64| {
+            let (port, start) = (free(), Instant::now());
+            let (tries, hooks) = (AtomicU64::new(0), std::sync::Mutex::new(Vec::new()));
+            let clock = |asked| {
+                assert_eq!(asked, port);
+                tries.fetch_add(1, Relaxed);
+                // Hooks that come meanwhile do not keep the port from being opened again.
+                hooks.lock().unwrap().push(TcpStream::connect(("127.0.0.1", port)).unwrap());
+                Some(((1000 + start.elapsed().as_millis() as u64).saturating_sub(back), 1000))
+            };
+            let listener = runtime.block_on(open(port, clock)).unwrap();
+            assert!(start.elapsed() < Duration::from_secs(4));
+            if let Some(listener) = &listener {
+                assert_eq!(listener.local_addr().unwrap().port(), port);
+            }
+            (listener.is_some(), tries.into_inner())
+        };
+        assert_eq!(open_after(0), (true, 1));
+        // Only just before the port was opened: seen by its date, and it is opened again.
+        assert_eq!(open_after(50), (true, 2));
+        let (opened, tries) = open_after(500);
+        assert!(opened && (3..=6).contains(&tries), "{tries}");
+        assert_eq!(open_after(3_600_000), (false, TRIES.into()));
+        // What Windows does not tell cannot be helped by waiting.
+        assert!(runtime.block_on(open(free(), |_| None)).unwrap().is_some());
+        let own = Instant::now();
+        assert!(runtime.block_on(open(free(), peer::dates)).unwrap().is_some());
+        assert!(own.elapsed() < TRY_AGAIN);
     }
 }

@@ -2,7 +2,7 @@
 //   npm run build
 //   cargo build --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
 //   node scripts/baslat-denemesi.mjs
-// Yaratık zaten çalışıyorsa hiçbir şeye dokunmadan çıkar.
+// Maskot zaten çalışıyorsa hiçbir şeye dokunmadan çıkar.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -56,7 +56,7 @@ const quiet = ({ code, out, err, ms }) => {
 };
 
 if (processes().length) {
-  console.error('Yaratık zaten çalışıyor; durdurulmadı, deneme yapılmadı.');
+  console.error('Maskot zaten çalışıyor; durdurulmadı, deneme yapılmadı.');
   process.exit(1);
 }
 
@@ -68,7 +68,7 @@ try {
   const started = ours();
   assert.equal(started.length, 1, `çalışan süreç: ${started.length}`);
   assert.ok(await listening(), 'port dinlenmiyor');
-  console.log(`boru EOF, yaratık çalışıyor: ${first.join(' ve ')} ms`);
+  console.log(`boru EOF, maskot çalışıyor: ${first.join(' ve ')} ms`);
 
   console.log(`zaten çalışırken: ${quiet(await run('--baslat'))} ms`);
   assert.deepEqual(ours(), started);

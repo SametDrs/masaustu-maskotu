@@ -37,7 +37,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SM_SWAPBUTTON, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
 };
 
-const TOOLTIP: &str = "Masaüstü Yaratığı";
+const TOOLTIP: &str = "Masaüstü Maskotu";
 const TICK: Duration = Duration::from_millis(250);
 /// The longest a new alert waits to learn its screen and the microphone.
 const PICK: Duration = Duration::from_millis(280);
@@ -1939,7 +1939,7 @@ fn listen(app: AppHandle, engine: Sender<Message>, heard: Arc<Heard>) {
 }
 
 fn notify(app: &AppHandle, body: String) {
-    let _ = app.notification().builder().title("Masaüstü Yaratığı").body(body).show();
+    let _ = app.notification().builder().title("Masaüstü Maskotu").body(body).show();
 }
 
 /// The parts of the tray that change while muted.

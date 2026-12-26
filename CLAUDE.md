@@ -1,4 +1,4 @@
-# Masaüstü Yaratığı
+# Masaüstü Maskotu
 
 Claude Code (deneysel olarak Antigravity de) onay beklediğinde ya da işi bitirdiğinde, video izleyen kullanıcıyı kademeli olarak uyaran Windows 11 uygulaması. Tauri 2, Rust, TypeScript, Vite.
 
@@ -37,7 +37,7 @@ Gizli anahtar ve parolası depoya, belgeye ya da çıktıya yazılmaz.
 - Sunucunun hook yanıtı her zaman `200` ve `{}` olur; iletici (`relay.rs`, Claude ve agy) hiçbir şey yazdırmaz ve `0` ile çıkar. İzin kararı asla dönme.
 - Sunucu yalnızca `127.0.0.1` dinler. Dışarıya veri gönderme. Tek istisna güncelleme denetimi (`update.rs`): GitHub'dan yalnızca dosya ister, bilgi göndermez; **Otomatik güncelle** kapalıyken hiç bağlanmaz.
 - Yalnızca uygulamanın duraklattığı videoyu devam ettir.
-- Pencere odak çalmaz ve yaratık dışında tıklamayı geçirir.
+- Pencere odak çalmaz ve maskot dışında tıklamayı geçirir.
 - Test örneklerine gerçek prompt, kullanıcı adı ya da yol koyma.
 - Commit mesajları kısa ve Türkçe olur.
 

@@ -1,16 +1,16 @@
-# Masaüstü Yaratığı: Kısa Tasarım
+# Masaüstü Maskotu: Kısa Tasarım
 
 ## Amaç
-Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor; işin bittiğini ya da onay beklendiğini fark etmiyor. Yaratık bunu fark ettirir.
+Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor; işin bittiğini ya da onay beklendiğini fark etmiyor. Maskot bunu fark ettirir.
 
 ## Kapsam
 - Windows 11. Dört kaynak: Claude Code CLI, Claude masaüstü uygulaması (yerel Code oturumları), agy CLI, Antigravity masaüstü uygulaması.
-- Ekranda tek ortak yaratık durur; uyarı hangi ajandansa onun maskotu görünür (2026-12-25, eskiden ajan başına bir yaratıktı). Sıra (Samet onayladı): 1. aşama Claude Code CLI ve masaüstü, 2. aşama agy CLI ve masaüstü.
-- İlk sürümde yok: panel (0.4.0'da oturum kartı geldi), geçmiş, bu dördü dışında ajan desteği, bulut oturumları, dosya bırakma, proje başına ayrı yaratık.
+- Ekranda tek ortak maskot durur; uyarı hangi ajandansa onun maskotu görünür (2026-12-25, eskiden ajan başına bir maskottu). Sıra (Samet onayladı): 1. aşama Claude Code CLI ve masaüstü, 2. aşama agy CLI ve masaüstü.
+- İlk sürümde yok: panel (0.4.0'da oturum kartı geldi), geçmiş, bu dördü dışında ajan desteği, bulut oturumları, dosya bırakma, proje başına ayrı maskot.
 - Başarısızlık ölçütü: dalmışken yine fark edilmemesi ya da gereksiz yere rahatsız etmesi.
 
 ## Davranış
-| Durum | Yaratık |
+| Durum | Maskot |
 |---|---|
 | Oturum yok | Uyur |
 | Çalışıyor | Görev çubuğunun üstünde yavaşça gezer |
@@ -19,14 +19,14 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 | Hata verdi | Sersem yüz ve kırmızı `×`. Süreler "İş bitti" ile aynı. Videoya dokunmaz |
 
 - Oturumun penceresi (terminal ya da masaüstü uygulaması) zaten öndeyse dürtmez.
-- O pencereye dönmek "gördü" sayılır: dürtme kesilir. Yaratığın duraklattığı video cevapla devam eder (bkz. "Videoya dönüş").
-- Öndeki pencere tam ekransa yaratık çalışırken, boştayken ve uyarı görüldükten sonra gizlenir. Onay, soru, hata ya da bitiş uyarısı varsa görünür: alt kenardan yürüyerek girer, uyarı bitince aynı yoldan çıkar.
-- Yaratığa tıklamak dürtmeyi susturur ve oturumun penceresini öne getirir.
+- O pencereye dönmek "gördü" sayılır: dürtme kesilir. Maskotun duraklattığı video cevapla devam eder (bkz. "Videoya dönüş").
+- Öndeki pencere tam ekransa maskot çalışırken, boştayken ve uyarı görüldükten sonra gizlenir. Onay, soru, hata ya da bitiş uyarısı varsa görünür: alt kenardan yürüyerek girer, uyarı bitince aynı yoldan çıkar.
+- Maskota tıklamak dürtmeyi susturur ve oturumun penceresini öne getirir.
 - Birden çok oturumda onay bekleyen öne geçer; balonda proje adı ve onay isteyen araç yazar: `sbypass: Bash onayı bekliyor (+1)`. `+1`, uyarısı görülmemiş diğer oturumların sayısıdır. Komut metni gösterilmez.
 - Onayda `!`, soruda `?` işareti çıkar.
 
 ## Ortaya yürüme animasyonu
-- 10 sn kademesinde yaratık ortaya ışınlanmaz: durduğu yerden ekranın ortasına kesintisiz ilerler ve yol boyunca 96 px'ten 256 px'e büyür.
+- 10 sn kademesinde maskot ortaya ışınlanmaz: durduğu yerden ekranın ortasına kesintisiz ilerler ve yol boyunca 96 px'ten 256 px'e büyür.
 - Claude maskotu adım adım sallanarak yürür. Havai yay çizerek süzülür. Gittiği yöne hafifçe eğilir.
 - Varınca cama vurma hareketi yapar, ses o anda çıkar.
 - "Gördü" sayılınca aynı yolu yürüyerek yerine döner. Yoldayken görülürse oradan geri döner.
@@ -38,11 +38,11 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 3. **Yalnızca Windows bildirimi:** En kolayı, ama video izlerken kolay kaçar.
 
 ## Teknik kararlar
-- Tauri + Rust; şeffaf, hep üstte, yaratık dışında tıklamayı geçiren pencere.
+- Tauri + Rust; şeffaf, hep üstte, maskot dışında tıklamayı geçiren pencere.
 - Hook'lar yalnızca `127.0.0.1` üzerindeki uygulamaya gider, kısa timeout ile. Uygulama kapalıyken Claude Code'u engellemez.
 - Claude hook'ları `command` türündedir ve `--claude-olay` ile uygulamanın kendi ileticisini çalıştırır (Samet'in isteği, 2026-12-26). Eski `http` hook'ları uygulama kapalıyken her olayda `ECONNREFUSED` hatası gösteriyordu. İletici hiçbir şey yazdırmaz, her durumda `0` ile çıkar. Eski hook'lar **Yeniden kur** ile yerinde değiştirilir; o zamana kadar çalışmayı sürdürür.
 - Olaylar: `UserPromptSubmit`, `PermissionRequest`, `PreToolUse` (`AskUserQuestion`), `PostToolUse`, `Stop`, `StopFailure`, `Interrupt`, `SessionEnd`.
-- Otomatik açılış (Samet'in kararı, 2026-12-25): Claude oturumu açılınca ya da sürdürülünce `SessionStart` command hook'u `--baslat` ile yaratığı başlatır. Zaten açıksa yalnızca yeni oturumu bildirir.
+- Otomatik açılış (Samet'in kararı, 2026-12-25): Claude oturumu açılınca ya da sürdürülünce `SessionStart` command hook'u `--baslat` ile maskotu başlatır. Zaten açıksa yalnızca yeni oturumu bildirir.
 - Otomatik kapanış (Samet'in isteği, 2026-12-26): son Claude ya da agy süreci bitince uygulama yaklaşık 3 saniye sonra kapanır. Süreçlere bakılır, `SessionEnd` olayına değil: terminal kapatılınca o olay gelmeyebilir, `/clear` ise oturumu kapatmadan gönderir. Görülmemiş "bitti" uyarısı ve açık ayarlar penceresi kapanmayı bekletir. Elle açılan uygulama hiç oturum görmediyse açık kalır. Açılışta terminallerde çalışan oturumlar da sayılır.
 - `Stop` geldiğinde `background_tasks` doluysa "bitti" denmez.
 - Mevcut hook'lar korunur; `settings.json` değişmeden önce yedeklenir ve Samet'in onayı alınır.
@@ -67,7 +67,7 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 - Kurulum yalnızca ayarlardaki **Antigravity bağlantısı** satırından yapılır; kurulum programı sormaz. Dosya değişmeden önce yedeklenir, yabancı hook'lar korunur, geçersiz JSON'a dokunulmaz. Kaldırma programı Claude ve agy bağlantılarını birbirinden bağımsız kaldırır.
 - **Kaldır** CLI onaylarını da kaldırır; onay anahtarı bağlantı kurulmadan açılamaz.
 - Hook komutu tırnaksız yazılır, çünkü `cmd /c` üzerinden çalışır. Yolda boşluk ya da özel karakter varsa Windows'un kısa adı (8.3) kullanılır, o da yoksa kurulum açıklamayla reddedilir.
-- Ekranda tek yaratık vardır. Gösterilen uyarı ya da iş agy'ninse Havai görünür; ikisi de sakin çalışıyorsa Claude'un maskotu kalır.
+- Ekranda tek maskot vardır. Gösterilen uyarı ya da iş agy'ninse Havai görünür; ikisi de sakin çalışıyorsa Claude'un maskotu kalır.
 
 ## Maskot
 - Ajan başına alt klasör: `maskot/claude/`, `maskot/agy/`. agy için özgün denizanası Havai kullanılır.
@@ -85,10 +85,10 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 4. Hook'ların iki masaüstü uygulamasında da gerçekten çalışması.
 5. Antigravity masaüstünde onay beklendiğini anlamak.
 
-Exclusive fullscreen oyunlarda yaratık görünmeyebilir; orada ses devreye girer.
+Exclusive fullscreen oyunlarda maskot görünmeyebilir; orada ses devreye girer.
 
 ## Sinirlenme
-Samet istedi (2026-12-25): uzun süre bakılmayınca yaratık farklı animasyonlar yapsın ve sinirlensin. Sırayı Samet belirledi: kızarma sabırsızlanmadan sonra, küsme video durduktan sonra. 15, 20 ve 40 saniye bu sıraya göre önerildi.
+Samet istedi (2026-12-25): uzun süre bakılmayınca maskot farklı animasyonlar yapsın ve sinirlensin. Sırayı Samet belirledi: kızarma sabırsızlanmadan sonra, küsme video durduktan sonra. 15, 20 ve 40 saniye bu sıraya göre önerildi.
 
 | Süre | Tavır |
 |---|---|
@@ -115,7 +115,7 @@ Samet istedi (2026-12-25). Tepsi menüsündeki **Ayarlar** ile açılır, deği�
 - Replikler (0.6.0): her durum için bir metin alanı, her satır bir replik. En çok 20 satır, satır başına 80 karakter; fazlası kesilirse yazılır.
 
 ## Sürükleme
-Samet istedi (2026-12-25). Yaratık sol tuşla tutulup istenen yere bırakılır; yeni yeri orası olur ve hatırlanır.
+Samet istedi (2026-12-25). Maskot sol tuşla tutulup istenen yere bırakılır; yeni yeri orası olur ve hatırlanır.
 
 - Havada kalmaz (Samet'in isteği, 2026-12-26; eskiden yukarıda bırakılan yerde dururdu). Bırakılınca paraşüt açılır, hafif sallanarak tam altındaki görev çubuğuna iner; yeni yeri orasıdır. Çok alçaktan bırakılırsa paraşütsüz düşer.
 - İnerken yeniden tutulabilir. Ortaya gelme ya da gizlenme inişi keser. Eskiden havada kaydedilmiş yer de görev çubuğuna iner.
@@ -208,9 +208,9 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
 ## Videoya dönüş
 0.3.0. Samet planı onayladı (2026-12-25).
 
-- `Ctrl+Alt+Y` ya da yaratığa tıklama uyarıdan oturumun penceresine götürürken o an öndeki pencere hatırlanır. Uyarı yokken kısayola yeniden basılınca o pencere öne gelir ve unutulur.
+- `Ctrl+Alt+Y` ya da maskota tıklama uyarıdan oturumun penceresine götürürken o an öndeki pencere hatırlanır. Uyarı yokken kısayola yeniden basılınca o pencere öne gelir ve unutulur.
 - Pencere kapandıysa, yerine başka bir pencere geldiyse ya da 10 dakika geçtiyse hiçbir şey olmaz.
-- Yaratığın durdurduğu video, oturumun penceresine geçince değil, cevap verilince devam eder: cevap, o oturumun beklemeyi bitiren olayıdır. Olay gelmezse hatırlanan pencereye dönülünce devam eder. Hatırlanan pencere yoksa (terminale tıklamadan gidildiyse) oturumun penceresinden ayrılıp başka bir pencerede 2 saniye kalmak dönüş sayılır.
+- Maskotun durdurduğu video, oturumun penceresine geçince değil, cevap verilince devam eder: cevap, o oturumun beklemeyi bitiren olayıdır. Olay gelmezse hatırlanan pencereye dönülünce devam eder. Hatırlanan pencere yoksa (terminale tıklamadan gidildiyse) oturumun penceresinden ayrılıp başka bir pencerede 2 saniye kalmak dönüş sayılır.
 - Uyarı yalnızca susturulduysa (pencere bulunamadıysa) video hemen devam eder.
 - Oturum biterse, uygulama kapanırsa ya da video durduktan sonra 10 dakika geçerse video bırakılır; yalnızca uygulamanın durdurduğu ve kullanıcının dokunmadığı video oynatılır.
 
@@ -258,7 +258,7 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
   - susturma (süresi yeniden açılışta kaybolurdu)
   - deneme
   - ilk tanışma balonu
-  - yaratığın durdurduğu, henüz devam etmeyen video
+  - maskotun durdurduğu, henüz devam etmeyen video
   - açık oturum kartı
   - maskot elde ya da bırakılalı 20 saniye olmamış (iniş ve yeni yerin kaydı)
   - açık ya da açılmakta olan ayarlar penceresi

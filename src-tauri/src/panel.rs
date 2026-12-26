@@ -114,7 +114,7 @@ fn build(app: &AppHandle) -> tauri::Result<()> {
     // The page's own background, so opening does not flash.
     let background = if dark { Color(0x1f, 0x1d, 0x24, 255) } else { Color(0xf6, 0xf1, 0xe8, 255) };
     let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("ayarlar.html".into()))
-        .title("Yaratık ayarları")
+        .title("Maskot ayarları")
         .inner_size(460.0, 560.0)
         .min_inner_size(380.0, 360.0)
         .maximizable(false)

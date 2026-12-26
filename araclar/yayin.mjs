@@ -71,7 +71,7 @@ export function prepare({ root, target, notes, now = new Date() }) {
   check(setup, signature, pubkey, version);
   const manifest = {
     version,
-    notes: notes || `Masaüstü Yaratığı ${version}`,
+    notes: notes || `Masaüstü Maskotu ${version}`,
     pub_date: now.toISOString(),
     platforms: { "windows-x86_64": { url: `${SITE}/v${version}/${ASSET}`, signature } },
   };

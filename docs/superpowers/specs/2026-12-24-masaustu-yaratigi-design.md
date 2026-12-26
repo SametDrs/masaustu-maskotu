@@ -67,6 +67,7 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 - CLI'da onay: ayrı bir anahtardır, varsayılan kapalı. `~/.gemini/antigravity-cli/settings.json` içindeki `statusLine` yalnızca boşsa kurulur; kullanıcının durum satırı varsa dokunulmaz ve bu söylenir. Yalnızca `tool_confirmation_pending` değişimi kullanılır, soru beklerken yok sayılır. İletici durum tutmaz, her seferinde son hâli yollar; değişimi uygulama bulur. Bitişten sonraki 2 saniyede gelen onay işareti gecikmiş sayılır, uyarı vermez. Cevaptan sonraki 2 saniyede gelen işaret bekletilir; bu sürede geri alınmazsa yeni onaydır ve uyarı verir. Böylece tek bir kayıp ya da sırası karışmış bildirim sonraki onayı susturmaz.
 - Masaüstünde onay algılanamaz: belgelenmiş bir işaret yok. Süreye bakıp tahmin edilmez, ayarlarda söylenir.
 - Antigravity, `~/.gemini/config` ya da `~/.gemini/antigravity-cli` klasörü varsa bulunmuş sayılır; yalnız `~/.gemini` yetmez (Gemini CLI de oluşturur).
+- Antigravity bulunamazsa ayarlardaki bağlantı satırı, CLI'sı bulunamazsa onay satırı gizlenir (0.8.0). Sonradan kurulursa ayarlar yeniden açılınca görünür. Durum okunamazsa satır kalır ve hatayı yazar.
 - Kurulum yalnızca ayarlardaki **Antigravity bağlantısı** satırından yapılır; kurulum programı sormaz. Dosya değişmeden önce yedeklenir, yabancı hook'lar korunur, geçersiz JSON'a dokunulmaz. Kaldırma programı Claude ve agy bağlantılarını birbirinden bağımsız kaldırır.
 - **Kaldır** CLI onaylarını da kaldırır; onay anahtarı bağlantı kurulmadan açılamaz.
 - Hook komutu tırnaksız yazılır, çünkü `cmd /c` üzerinden çalışır. Yolda boşluk ya da özel karakter varsa Windows'un kısa adı (8.3) kullanılır, o da yoksa kurulum açıklamayla reddedilir.
@@ -109,7 +110,7 @@ Samet istedi (2026-12-25): uzun süre bakılmayınca maskot farklı animasyonlar
 ## Ayarlar penceresi
 Samet istedi (2026-12-25). Tepsi menüsündeki **Ayarlar** ile açılır, değişiklik hemen uygulanır ve saklanır.
 
-- Maskot: yerleşik olanlar, pakettekiler (**Claude**) ya da veri klasöründeki kendi görsellerin (**Benim**) ve kullanıcının eklediği SVG, PNG ya da WebP görseller. Tek görsel yeter.
+- Maskot: yerleşik olanlar, pakettekiler (**Claude**) ya da veri klasöründeki kendi görsellerin (**Benim**) ve kullanıcının eklediği SVG, PNG ya da WebP görseller. Tek görsel yeter. Okunamayan görsel bir sonraki istekte yeniden denenir (0.8.0).
 - Ses: açık/kapalı ve düzey.
 - Videoyu durdur: kapalıysa videoya hiç dokunulmaz.
 - Sabır: Sakin süreleri ikiye katlar, Aceleci yarıya indirir.

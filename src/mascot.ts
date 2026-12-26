@@ -65,8 +65,14 @@ async function load(mascot: Mascot, picture: Picture): Promise<string> {
 /** The mascot's own image if there is one, otherwise the built-in one. */
 export function mascotUrl(mascot: Mascot, picture: Picture): Promise<string> {
   const key = `${mascot}/${picture}`;
-  let url = urls.get(key);
-  if (!url) urls.set(key, (url = load(mascot, picture)));
+  const known = urls.get(key);
+  if (known) return known;
+  const url = load(mascot, picture);
+  urls.set(key, url);
+  // A failed one is not kept, so the next request tries again.
+  url.catch(() => {
+    if (urls.get(key) === url) urls.delete(key);
+  });
   return url;
 }
 

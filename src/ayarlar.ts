@@ -1,4 +1,5 @@
 import { isTauri } from "@tauri-apps/api/core";
+import { agyRows } from "./agy-rows";
 import { app, type Agy, type Api, type LastEvents, type Panel, type Slot } from "./ayarlar-api";
 import { HOOKS, HookLink } from "./hook-link";
 import { Drafts, type Mark } from "./drafts";
@@ -249,14 +250,14 @@ const AGY_HOOKS: Record<Agy, string> = {
   missing: "Deneysel. Kurulu değil",
   partial: "Deneysel. Eksik ya da eski",
   blocked: "",
-  absent: "Bu bilgisayarda Antigravity bulunamadı",
+  absent: "", // its row is hidden
 };
 const AGY_APPROVALS: Record<Agy, string> = {
   installed: "Deneysel. Masaüstü uygulamasındaki onaylar algılanamaz",
   missing: "Deneysel. Masaüstü uygulamasındaki onaylar algılanamaz",
   partial: "Deneysel. Eksik ya da eski, yenilemek için kapatıp aç",
   blocked: "Kendi durum satırın var, ona dokunulmadığı için açılamaz",
-  absent: "Bu bilgisayarda Antigravity CLI bulunamadı",
+  absent: "", // its row is hidden
 };
 let agy: { hooks?: Agy; approvals?: Agy } = {};
 let agyTurn: Promise<void> = Promise.resolve();
@@ -293,6 +294,9 @@ function drawAgy(errors: { hooks: string; approvals: string }) {
     element(id).textContent = error || text;
     element(id).classList.toggle("error", error !== "");
   };
+  const rows = agyRows(agy);
+  element("agy-hooks-row").hidden = !rows.hooks;
+  element("agy-approvals-row").hidden = !rows.approvals;
   say("agy-hooks", errors.hooks, AGY_HOOKS[agy.hooks ?? "missing"]);
   // Unknown, as with a file that cannot be read: taking out is the only safe thing to offer.
   const shown = agy.hooks === undefined ? "installed" : agy.hooks === "partial" ? "partial"

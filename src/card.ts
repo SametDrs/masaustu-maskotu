@@ -1,6 +1,6 @@
 import "./card.css";
 import type { Screen, Spot } from "./motion";
-import { ago, bellLabel, FOOT, label, moor, Press, steady, unheard, type Bell, type Row, type Shown } from "./sessions";
+import { bellLabel, FOOT, label, moor, Press, steady, time, unheard, type Bell, type Row, type Shown } from "./sessions";
 
 const picture = (lines: string) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${lines}"/></svg>`;
 const BELL = "M12 3a6 6 0 0 0-6 6v4l-2 4h16l-2-4V9a6 6 0 0 0-6-6zM10 20.5h4";
@@ -82,7 +82,7 @@ export class Card {
   private draw(listed: Row[]) {
     const first = !this.shown.length;
     const rows = this.shown = steady(listed, this.shown);
-    const texts = rows.map((row) => ({ ...row, seconds: row.seconds === null ? "" : ago(row.seconds) }));
+    const texts = rows.map((row) => ({ ...row, running: undefined, what: label(row), seconds: time(row) }));
     // Rebuilt only for a change: a hovered row must not blink every second.
     const next = JSON.stringify(texts);
     if (next === this.drawn) return;
@@ -102,7 +102,7 @@ export class Card {
         if (!row.gone) session.title = "Penceresi bulunamadı";
       }
       const dot = cell(`dot ${row.status}`, "");
-      session.append(dot, cell("project", row.project), cell("status", label(row)), cell("time", row.seconds));
+      session.append(dot, cell("project", row.project), cell("status", row.what), cell("time", row.seconds));
       line.append(session);
       if (row.gone) return line;
       // Beside the session and not in it, so a click is only for one of them.

@@ -44,5 +44,6 @@ Gizli anahtar ve parolası depoya, belgeye ya da çıktıya yazılmaz.
 
 ## Maskotlar
 - Durum dosyaları: `sleep`, `work`, `wait`, `done`, `angry`, `sulk`. Pıtır ve Havai'de ayrıca `failed` vardır; kendi eklenen maskotta hata için `wait` kullanılır.
+- Yapılan işin görselleri: `read`, `edit`, `run`, `web`. Claude, Pıtır ve Havai'de vardır; olmayan maskotta `work` görünür.
 - Maskot ayarlar penceresinden seçilir. Seçim yoksa Claude için varsayılan `maskot/claude/` klasörüdür; yoksa Pıtır görünür. Gösterilen uyarı ya da iş agy'ninse Havai görünür.
 - `maskot/claude/` depoda ve pakettedir, listede **Claude** adıyla görünür. MIT lisansının dışındadır: karakterin hakları Anthropic'te. Veri klasöründeki `maskot/claude/` onun yerine geçer ve **Benim** adını alır.

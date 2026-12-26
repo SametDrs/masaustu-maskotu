@@ -139,6 +139,24 @@ test("a_silent_session_that_waits_is_marked", () => {
   expect(page.all("row").map((line) => line.className)).toEqual(["row unheard", "row", "row"]);
 });
 
+test("a_running_tool_is_told_with_its_own_time", () => {
+  const texts = (page: Fake) => page.all("row").map((line) =>
+    ["project", "status", "time"].map((name) => line.all(name)[0].textContent).join(" · "));
+  const at = (name: string, seconds: number) => ({ status: "working" as const, seconds: 3600, running: { name, seconds } });
+  const { made, page } = card([row("a", at("Bash", 725)), row("b", { ...at("", 0), running: null })]);
+  expect(texts(page)).toEqual(["p-a · Bash · 12 dk", "p-b · çalışıyor · 1 sa 0 dk"]);
+  expect(page.all("row").map((line) => line.className)).toEqual(["row", "row"]);
+  // Nothing is drawn anew until the text changes, and no row moves for a tool.
+  const [line] = page.all("row");
+  made.show([row("b", { ...at("", 0), running: null }), row("a", at("Bash", 779))]);
+  expect(page.all("row")[0]).toBe(line);
+  made.show([row("b", at("Read", 12)), row("a", at("Bash", 780))]);
+  expect(texts(page)).toEqual(["p-a · Bash · 13 dk", "p-b · Read · <1 dk"]);
+  // Only at work: while it waits for an answer that is what counts, and an ended session does nothing.
+  made.show([row("a", { ...at("Bash", 800), status: "approval", seconds: 5 })]);
+  expect(texts(page)).toEqual(["p-a · onay bekliyor · <1 dk", "p-b · kapandı · "]);
+});
+
 const SCREEN: Screen = { height: 1080, left: 0, top: 0, right: 1920, bottom: 1032 };
 
 /** Where each session's row is on screen, and the rectangle the card covers. */

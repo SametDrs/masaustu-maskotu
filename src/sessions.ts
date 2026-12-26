@@ -10,7 +10,7 @@ export type Row = {
   status: Status;
   seconds: number | null; // only while waiting or working
   bell: Bell;
-  running?: { name: string; seconds: number } | null; // the tool it is using
+  running?: { name: string; seconds: number } | null; // the tool it has been using for a while
   window: boolean; // clicking it can bring a window forward
   cause: number; // number of the event behind its last alert; higher for every later one
 };
@@ -32,7 +32,19 @@ const WORDS: Record<Status, string> = {
   idle: "boşta",
 };
 
-export const label = (row: Pick<Shown, "status" | "gone">) => (row.gone ? "kapandı" : WORDS[row.status]);
+/** The tool that a session at work has been using for a while. */
+const tool = (row: Pick<Shown, "status" | "gone" | "running">) =>
+  (!row.gone && row.status === "working" && row.running) || undefined;
+
+/** What it is at: the tool, if there is one to tell of. */
+export const label = (row: Pick<Shown, "status" | "gone" | "running">) =>
+  row.gone ? "kapandı" : tool(row)?.name ?? WORDS[row.status];
+
+/** For how long it has been at that. */
+export function time(row: Pick<Shown, "status" | "gone" | "running" | "seconds">): string {
+  const seconds = tool(row)?.seconds ?? row.seconds;
+  return seconds === null ? "" : ago(seconds);
+}
 
 const BELLS: Record<Bell, string> = {
   all: "Uyarılar açık",
@@ -57,7 +69,7 @@ export function ago(seconds: number): string {
 export const SAMPLE: Row[] = [
   { session: "a", project: "portfolyo", status: "approval", seconds: 70, bell: "silent", window: true, cause: 0 },
   { session: "b", project: "adisyon", status: "done", seconds: null, bell: "all", window: true, cause: 0 },
-  { session: "c", project: "sbypass", status: "working", seconds: 260, bell: "balloon", window: true, cause: 0 },
+  { session: "c", project: "sbypass", status: "working", seconds: 260, bell: "balloon", running: { name: "Bash", seconds: 130 }, window: true, cause: 0 },
   { session: "d", project: "cok-uzun-adli-bir-proje-klasoru-ornegi", status: "working", seconds: 3900, bell: "all", window: false, cause: 0 },
   { session: "e", project: "deneme", status: "idle", seconds: null, bell: "all", window: false, cause: 0 },
 ];

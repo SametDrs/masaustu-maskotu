@@ -231,7 +231,7 @@ pub struct Row {
     #[serde(flatten)]
     pub listed: Listed,
     pub window: bool,
-    /// The tool it is using right now.
+    /// The tool it has been using for a while.
     pub running: Option<Running>,
     /// Compared with that of the view, it tells which alerts were there before.
     pub cause: u64,
@@ -2751,10 +2751,10 @@ mod tests {
         let tick = e.tick(t + ms(750));
         assert!(tick.video.is_empty() && !tick.raise && tick.screen.is_none());
         assert_eq!(tick.payload.unwrap(), Payload { job: Some(Job::Run), ..first });
-        let running: Vec<_> = e.list(t + ms(2600)).into_iter().map(|row| row.running.unwrap()).collect();
-        assert_eq!(running, [
-            Running { name: "Bash".into(), seconds: 2 }, Running { name: "WebFetch".into(), seconds: 2 },
-        ]);
+        let running = |after| e.list(t + ms(after)).into_iter().map(|row| row.running).collect::<Vec<_>>();
+        assert_eq!(running(2600), [None, None]);
+        let told = |name: &str, seconds| Some(Running { name: name.into(), seconds });
+        assert_eq!(running(12_600), [told("Bash", 12), told("WebFetch", 12)]);
         // An alert has no job, nor has one that is held back.
         e.event(event("a", waiting()), Some(1), t + ms(3000));
         let payload = e.tick(t + ms(3000)).payload.unwrap();

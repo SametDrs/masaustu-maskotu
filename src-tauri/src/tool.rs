@@ -133,8 +133,14 @@ impl Tools {
 
     /// The tool that runs, and since when: of several the one that started last.
     pub fn running(&self, now: Instant) -> Option<(&str, Instant)> {
-        let call = self.running.last()?;
-        (now.saturating_duration_since(call.at) < LIFE).then_some((call.tool.as_str(), call.at))
+        self.running_for(Duration::ZERO, now)
+    }
+
+    /// The same, of those that have run for this long.
+    pub fn running_for(&self, time: Duration, now: Instant) -> Option<(&str, Instant)> {
+        let age = |call: &Call| now.saturating_duration_since(call.at);
+        let call = self.running.iter().rev().find(|call| age(call) >= time)?;
+        (age(call) < LIFE).then_some((call.tool.as_str(), call.at))
     }
 
     /// The work it is at: that of the running tool, or for a moment that of the last one.
@@ -275,6 +281,12 @@ mod tests {
         assert_eq!(name(&tools, t + secs(2)), Some("Read"));
         tools.finish("Read", Some("3"), t + secs(2));
         assert_eq!((tools.running(t + secs(2)), tools.job(t + secs(2))), (Some(("Bash", t)), Some(Job::Run)));
+        // The short ones do not hide the long one from whoever asks for such.
+        tools.start("Read", Some("5"), t + secs(20));
+        assert_eq!(tools.running_for(secs(10), t + secs(20)), Some(("Bash", t)));
+        assert_eq!(tools.running_for(secs(10), t + secs(30)), Some(("Read", t + secs(20))));
+        assert_eq!(tools.running_for(secs(31), t + secs(30)), None);
+        tools.finish("Read", Some("5"), t + secs(30));
         // A running tool without a picture is plain work, whatever ended just now.
         tools.start("Task", Some("4"), t + secs(2));
         assert_eq!(tools.job(t + secs(2)), None);

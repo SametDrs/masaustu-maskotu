@@ -42,6 +42,7 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 - Hook'lar yalnızca `127.0.0.1` üzerindeki uygulamaya gider, kısa timeout ile. Uygulama kapalıyken Claude Code'u engellemez.
 - Claude hook'ları `command` türündedir ve `--claude-olay` ile uygulamanın kendi ileticisini çalıştırır (Samet'in isteği, 2026-12-26). Eski `http` hook'ları uygulama kapalıyken her olayda `ECONNREFUSED` hatası gösteriyordu. İletici hiçbir şey yazdırmaz, her durumda `0` ile çıkar. Eski hook'lar **Yeniden kur** ile yerinde değiştirilir; o zamana kadar çalışmayı sürdürür.
 - Olaylar: `UserPromptSubmit`, `PermissionRequest`, `PreToolUse` (`AskUserQuestion`), `PostToolUse`, `Stop`, `StopFailure`, `Interrupt`, `SessionEnd`.
+- Diğer araçların başlaması ayrı bir `PreToolUse` hook'uyla duyulur (0.7.0): eşleyicisi `^(?!AskUserQuestion$).*`, `async: true` olduğu için Claude'u bekletmez. Bu yüzden olay geç, sırası karışık ya da hiç gelmeyebilir; başlama ile bitiş `tool_use_id` ile eşleşir.
 - Otomatik açılış (Samet'in kararı, 2026-12-25): Claude oturumu açılınca ya da sürdürülünce `SessionStart` command hook'u `--baslat` ile maskotu başlatır. Zaten açıksa yalnızca yeni oturumu bildirir.
 - Otomatik kapanış (Samet'in isteği, 2026-12-26): son Claude ya da agy süreci bitince uygulama yaklaşık 3 saniye sonra kapanır. Süreçlere bakılır, `SessionEnd` olayına değil: terminal kapatılınca o olay gelmeyebilir, `/clear` ise oturumu kapatmadan gönderir. Görülmemiş "bitti" uyarısı ve açık ayarlar penceresi kapanmayı bekletir. Elle açılan uygulama hiç oturum görmediyse açık kalır. Açılışta terminallerde çalışan oturumlar da sayılır.
 - `Stop` geldiğinde `background_tasks` doluysa "bitti" denmez.
@@ -235,7 +236,7 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
 ## İlk tanışma
 0.4.0.
 
-- Açılışta Claude hook'ları yoksa ya da eksikse ve Antigravity bağlı değilse maskot bunu balonla söyler; tıklanınca Ayarlar açılır. Her sürümde bir kez çıkar. Ses, ortaya gelme ve video durdurma yoktur; gerçek uyarı balonun yerini alır.
+- Açılışta Claude hook'ları eksikse, ya da hiç yoksa ve Antigravity de bağlı değilse, maskot bunu balonla söyler; tıklanınca Ayarlar açılır. Her sürümde bir kez çıkar. Ses, ortaya gelme ve video durdurma yoktur; gerçek uyarı balonun yerini alır.
 - Hiçbir şey kendiliğinden kurulmaz.
 - Ayarlar'da sürüm numarası ve sürümler sayfasını tarayıcıda açan düğme vardır. Yeni sürüm denetimi "Otomatik güncelleme" bölümündedir.
 - Ses düzeyinin yanındaki **Dinle** düğmesi dört sesi sırayla bir kez çalar.
@@ -262,7 +263,7 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
   - Genişliği sabittir. Yeni oturum en üste eklenir, kart yukarı doğru büyür. Yukarıda yer kalmayınca ya da 8 satırı geçince liste kayar; yeni satır görünmek için yukarı kaydırılır.
   - Biten oturumun satırı kart kapanana kadar yerinde soluk durur, "kapandı" yazar, zili yoktur ve tıklanamaz.
   - Kart yeniden açılınca sıra tazelenir, kapanan oturumlar kalkar.
-- Uygulama kart için süren aracın adını ve süresini de verir (0.7.0); kartta henüz gösterilmez. Onay beklerken süren araç yoktur.
+- Süren iş (0.7.0): bir araç 10 saniyedir çalışıyorsa satırda "çalışıyor" yerine adı ve kendi süresi yazar: `sbypass · Bash · 12 dk`. Daha kısa araçlar yazılmaz, yoksa satır titrer. Birkaçı birden sürüyorsa son başlayanı yazar. Satırın yeri değişmez, uyarı ya da ses çıkmaz. Onay beklerken araç yazmaz.
 - Kart yalnızca açıkken bilgi ister; hiçbir şey diske yazılmaz.
 - Zil (0.6.0): her satırın sonunda durur, tıkladıkça sırayla değişir: hepsi → yalnızca balon → sessiz → hepsi. Pencereyi açmaz, kartı kapatmaz.
   - Yalnızca balon: o oturumun uyarısı balonda kalır. Maskot ortaya yürümez, ses çıkmaz, video durmaz, sinirlenmez.

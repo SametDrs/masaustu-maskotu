@@ -20,6 +20,9 @@ const LATE: Duration = Duration::from_secs(2);
 /// sooner: it is not certain that agy never calls itself so while a question is open.
 const IDLE: Duration = Duration::from_secs(5 * 60);
 
+/// The card tells of a tool that has run for this long. Most are over sooner, and would only flicker.
+const LONG_TOOL: Duration = Duration::from_secs(10);
+
 /// The tool name as the bubble shows it; may be empty.
 fn tool_label(tool: &str) -> String {
     // MCP tools are `mcp__server__tool`.
@@ -717,9 +720,9 @@ impl State {
         });
     }
 
-    /// The tool the session is using. `None` also while it waits for an answer.
+    /// The tool the session has been using for a while. `None` also while it waits for an answer.
     pub fn running(&self, session: &str, now: Instant) -> Option<Running> {
-        let (tool, since) = self.working(session)?.tools.running(now)?;
+        let (tool, since) = self.working(session)?.tools.running_for(LONG_TOOL, now)?;
         let name = Some(tool_label(tool)).filter(|name| !name.is_empty())?;
         Some(Running { name, seconds: now.saturating_duration_since(since).as_secs() })
     }
@@ -1002,9 +1005,10 @@ mod tests {
     fn ends(tool: &str, id: &str) -> Kind {
         Kind::ToolDone { tool: tool.into(), input: json!({}), id: Some(id.into()), helper: false }
     }
-    /// The tool that runs, and the work.
+    /// The tool that runs, however short, and the work.
     fn at(state: &State, session: &str, now: Instant) -> (Option<String>, Option<Job>) {
-        (state.running(session, now).map(|running| running.name), state.job(session, now))
+        let tool = state.working(session).and_then(|s| s.tools.running(now));
+        (tool.map(|(tool, _)| tool_label(tool)), state.job(session, now))
     }
 
     #[test]
@@ -1025,7 +1029,8 @@ mod tests {
         s.apply(event("b", Kind::Working), t + secs(740));
         assert_eq!(at(&s, "b", t + secs(740)), (None, None));
         assert_eq!(at(&s, "c", t + secs(740)), (None, None));
-        assert_eq!(serde_json::to_value(s.running("a", t + secs(741))).unwrap(), json!({ "name": "browser_click", "seconds": 1 }));
+        assert_eq!(serde_json::to_value(s.running("a", t + secs(750))).unwrap(), json!({ "name": "browser_click", "seconds": 10 }));
+        assert_eq!(s.running("a", t + secs(749)), None);
     }
 
     #[test]
@@ -1062,6 +1067,56 @@ mod tests {
         s.apply(event("a", ends("Bash", "Bash")), t + secs(14));
         check(&s, t + secs(14), Mood::Work, Stage::Calm);
         assert_eq!(at(&s, "a", t + secs(14)), (Some("Grep".into()), Some(Job::Read)));
+    }
+
+    /// The hooks that wait for us come in order; that of a starting tool runs beside them, and was seen
+    /// after each of these.
+    #[test]
+    fn a_start_told_in_the_background_may_come_after_anything() {
+        let body = |event: &str| {
+            let input = json!({ "command": "echo" });
+            json!({
+                "session_id": "a", "cwd": r"C:\x\sbypass", "hook_event_name": event, "tool_name": "Bash",
+                "tool_use_id": "toolu_1", "tool_input": input, "background_tasks": [],
+            })
+        };
+        let order = |events: &[&str]| {
+            let t = Instant::now();
+            let mut s = State::new();
+            for (n, event) in events.iter().enumerate() {
+                replay(&mut s, t + ms(100 * n as u64), body(event).to_string().as_bytes());
+            }
+            (s, t + ms(100 * events.len() as u64))
+        };
+        let (start, ask, end) = ("PreToolUse", "PermissionRequest", "PostToolUse");
+        // As it should be.
+        let (s, now) = order(&["UserPromptSubmit", start]);
+        assert_eq!(at(&s, "a", now), (Some("Bash".into()), Some(Job::Run)));
+        // After its end.
+        for events in [&["UserPromptSubmit", end, start][..], &["UserPromptSubmit", ask, end, start]] {
+            let (s, now) = order(events);
+            check(&s, now, Mood::Work, Stage::Calm);
+            assert_eq!(at(&s, "a", now), (None, Some(Job::Run)));
+            assert_eq!(s.running("a", now + LONG_TOOL), None);
+        }
+        // After it had to ask: that goes on until the answer.
+        let (mut s, now) = order(&["UserPromptSubmit", ask, start]);
+        check(&s, now, Mood::Wait, Stage::Bubble);
+        assert!(s.alerting("a") && s.running("a", now + LONG_TOOL).is_none());
+        replay(&mut s, now, body(end).to_string().as_bytes());
+        check(&s, now, Mood::Work, Stage::Calm);
+        assert_eq!(at(&s, "a", now).0, None);
+        // After the turn, whether its end was heard of or not.
+        for events in [&["UserPromptSubmit", end, "Stop", start][..], &["UserPromptSubmit", "Stop", start]] {
+            let (mut s, now) = order(events);
+            check(&s, now, Mood::Done, Stage::Bubble);
+            assert_eq!(at(&s, "a", now), (None, None));
+            replay(&mut s, now, body("UserPromptSubmit").to_string().as_bytes());
+            assert_eq!(at(&s, "a", now), (None, None));
+        }
+        // Never.
+        let (s, now) = order(&["UserPromptSubmit", end]);
+        assert_eq!(at(&s, "a", now), (None, Some(Job::Run)));
     }
 
     #[test]

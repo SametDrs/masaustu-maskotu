@@ -28,13 +28,14 @@ impl Lack {
     }
 }
 
-/// What there is to tell. Who uses only Antigravity lacks nothing, and what cannot be read is no
-/// reason to speak.
+/// What there is to tell. Who uses only Antigravity lacks nothing, but whoever has linked Claude Code
+/// once wants all of it. What cannot be read is no reason to speak.
 pub fn lack(claude: Result<Hooks, String>, agy: Result<agy::Status, String>) -> Option<Lack> {
     match (claude, agy) {
-        (Err(_), _) | (_, Err(_)) | (_, Ok(agy::Status::Installed)) => None,
-        (Ok(Hooks::Missing), _) => Some(Lack::Missing),
+        (Err(_), _) | (_, Err(_)) => None,
         (Ok(Hooks::Partial), _) => Some(Lack::Partial),
+        (_, Ok(agy::Status::Installed)) => None,
+        (Ok(Hooks::Missing), _) => Some(Lack::Missing),
         (Ok(Hooks::Installed), _) => None,
     }
 }
@@ -123,7 +124,8 @@ mod tests {
             assert_eq!(lack(Ok(Hooks::Installed), Ok(agy)), None);
         }
         for hooks in [Hooks::Missing, Hooks::Partial, Hooks::Installed] {
-            assert_eq!(lack(Ok(hooks), Ok(Status::Installed)), None);
+            let half = (hooks == Hooks::Partial).then_some(Lack::Partial);
+            assert_eq!(lack(Ok(hooks), Ok(Status::Installed)), half);
             assert_eq!(lack(Ok(hooks), Err("x".into())), None);
         }
         assert_eq!(lack(Err("x".into()), Ok(Status::Missing)), None);

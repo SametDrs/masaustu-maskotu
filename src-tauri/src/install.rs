@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
-/// The events the app listens to, each with its matcher.
+/// The events the app listens to, each with its matcher. Of the tools that start, only a question
+/// makes Claude Code wait for us: `TOOLS` is for all others.
 const EVENTS: [(&str, Option<&str>); 11] = [
     ("UserPromptSubmit", None),
     ("PermissionRequest", None),
@@ -26,6 +27,11 @@ const EVENTS: [(&str, Option<&str>); 11] = [
     ("SubagentStart", None),
     ("SubagentStop", None),
 ];
+
+/// Every tool that starts, told in the background so that none has to wait. Its hook is known by being
+/// `async`. A question is not among them: it has a hook of its own under the same event. Claude Code
+/// reads a matcher with such characters as a JavaScript expression.
+const TOOLS: (&str, &str) = ("PreToolUse", "^(?!AskUserQuestion$).*");
 
 /// A command of its own for this event starts the app.
 const START: &str = "SessionStart";
@@ -101,6 +107,10 @@ fn is_command(hook: &Value, exe: &Path, arg: &str) -> bool {
         && args.is_some_and(|args| args.iter().any(|one| one == arg))
 }
 
+fn is_async(hook: &Value) -> bool {
+    hook.get("async") == Some(&Value::Bool(true))
+}
+
 fn is_ours(hook: &Value, exe: &Path) -> bool {
     is_old(hook) || is_command(hook, exe, CLAUDE_ARG) || is_command(hook, exe, START_ARG)
 }
@@ -149,50 +159,47 @@ fn add(root: &mut Map<String, Value>, exe: &Path) -> Result<(), String> {
     let hooks = root.entry("hooks").or_insert_with(|| json!({}));
     let hooks = hooks.as_object_mut().ok_or("\"hooks\" bir nesne değil.")?;
     let command = exe.to_str().ok_or("Uygulamanın yolu okunamadı.")?;
+    let ours = |arg: &str| json!({ "type": "command", "command": command, "args": [arg], "timeout": 5 });
     for (event, matcher) in EVENTS {
-        let groups = hooks.entry(event).or_insert_with(|| json!([]));
-        let groups = groups.as_array_mut().ok_or("Hook listesi bir liste değil.")?;
-        let ours = json!({ "type": "command", "command": command, "args": [CLAUDE_ARG], "timeout": 5 });
-        let lists = groups.iter_mut().filter_map(|group| group.get_mut("hooks")?.as_array_mut());
-        let mut present = false;
-        for hook in lists.flatten() {
-            if is_old(hook) {
-                *hook = ours.clone();
-            } else if is_command(hook, exe, CLAUDE_ARG) {
-                hook["command"] = command.into();
-            } else {
-                continue;
-            }
-            present = true;
+        // Two of ours are under that event, and one does not stand for the other.
+        let other = |hook: &Value| event == TOOLS.0 && is_async(hook);
+        let known = |hook: &Value| is_old(hook) || is_command(hook, exe, CLAUDE_ARG) && !other(hook);
+        put(hooks, event, matcher, ours(CLAUDE_ARG), known)?;
+    }
+    let mut tool = ours(CLAUDE_ARG);
+    tool["async"] = true.into();
+    put(hooks, TOOLS.0, Some(TOOLS.1), tool, |hook| is_command(hook, exe, CLAUDE_ARG) && is_async(hook))?;
+    put(hooks, START, Some("startup|resume"), ours(START_ARG), |hook| is_command(hook, exe, START_ARG))
+}
+
+/// Adds `ours` in a group of its own, unless there is a hook that is `known` to be it. That one only
+/// gets the path of the app, or is replaced where it is if it is an `http` one.
+fn put(
+    hooks: &mut Map<String, Value>,
+    event: &str,
+    matcher: Option<&str>,
+    ours: Value,
+    known: impl Fn(&Value) -> bool,
+) -> Result<(), String> {
+    let groups = hooks.entry(event).or_insert_with(|| json!([]));
+    let groups = groups.as_array_mut().ok_or("Hook listesi bir liste değil.")?;
+    let lists = groups.iter_mut().filter_map(|group| group.get_mut("hooks")?.as_array_mut());
+    let mut present = false;
+    for hook in lists.flatten().filter(|hook| known(hook)) {
+        if is_old(hook) {
+            *hook = ours.clone();
+        } else {
+            hook["command"] = ours["command"].clone();
         }
-        if present {
-            continue;
-        }
+        present = true;
+    }
+    if !present {
         let mut group = Map::new();
         if let Some(matcher) = matcher {
             group.insert("matcher".into(), matcher.into());
         }
         group.insert("hooks".into(), json!([ours]));
         groups.push(group.into());
-    }
-    add_start(hooks, exe, command)
-}
-
-/// A hook of ours that names another path is pointed at `exe` instead of getting a second one.
-fn add_start(hooks: &mut Map<String, Value>, exe: &Path, command: &str) -> Result<(), String> {
-    let groups = hooks.entry(START).or_insert_with(|| json!([]));
-    let groups = groups.as_array_mut().ok_or("Hook listesi bir liste değil.")?;
-    let lists = groups.iter_mut().filter_map(|group| group.get_mut("hooks")?.as_array_mut());
-    let mut present = false;
-    for hook in lists.flatten().filter(|hook| is_command(hook, exe, START_ARG)) {
-        hook["command"] = command.into();
-        present = true;
-    }
-    if !present {
-        groups.push(json!({
-            "matcher": "startup|resume",
-            "hooks": [{ "type": "command", "command": command, "args": [START_ARG], "timeout": 5 }],
-        }));
     }
     Ok(())
 }
@@ -482,6 +489,12 @@ mod tests {
         json!({ "type": "command", "command": command, "args": ["--claude-olay"], "timeout": 5 })
     }
 
+    fn tools_group(command: &str) -> Value {
+        json!({ "matcher": "^(?!AskUserQuestion$).*", "hooks": [
+            { "type": "command", "command": command, "args": ["--claude-olay"], "timeout": 5, "async": true }
+        ] })
+    }
+
     /// The events tried in the spike and the later ones, plus the hook that starts the app.
     fn working_at(command: &str) -> Value {
         let mut settings = parse(SPIKE);
@@ -492,6 +505,7 @@ mod tests {
         for groups in hooks.values_mut() {
             groups[0]["hooks"] = json!([event_hook(command)]);
         }
+        hooks["PreToolUse"].as_array_mut().unwrap().push(tools_group(command));
         hooks.insert("SessionStart".into(), json!([start_group(command)]));
         settings
     }
@@ -611,6 +625,101 @@ mod tests {
         assert_eq!(parse(&new), working());
         assert_eq!(status(&new, Path::new(EXE)), Ok(Hooks::Installed));
         assert_eq!(remove_ours(&new).unwrap(), "{}");
+    }
+
+    fn question_group(command: &str) -> Value {
+        json!({ "matcher": "AskUserQuestion", "hooks": [event_hook(command)] })
+    }
+
+    /// Everything is there but the hook for the tools, as after an update from 0.6.0.
+    fn before_tools(json: &str) -> String {
+        let mut old = parse(&add_ours(json).unwrap());
+        assert_eq!(old["hooks"]["PreToolUse"].as_array_mut().unwrap().pop(), Some(tools_group(EXE)));
+        serde_json::to_string_pretty(&old).unwrap() + if json.ends_with('\n') { "\n" } else { "" }
+    }
+
+    #[test]
+    fn an_install_without_the_tools_hook_is_completed() {
+        for user in [USER, "{}"] {
+            let old = before_tools(user);
+            assert_eq!(status(&old, Path::new(EXE)), Ok(Hooks::Partial));
+            let new = add_ours(&old).unwrap();
+            let groups = json!([question_group(EXE), tools_group(EXE)]);
+            assert_eq!(parse(&new)["hooks"]["PreToolUse"], groups);
+            assert_eq!(parse(&new), parse(&add_ours(user).unwrap()));
+            assert_eq!(status(&new, Path::new(EXE)), Ok(Hooks::Installed));
+            assert_eq!(add_ours(&new).unwrap(), new);
+            // Both go, and so does the old one alone.
+            for installed in [&new, &old] {
+                assert_eq!(remove_ours(installed).unwrap(), user);
+            }
+            // The app was moved: both follow.
+            let moved = parse(&add_hooks(&new, Path::new(MOVED)).unwrap());
+            assert_eq!(moved["hooks"]["PreToolUse"], json!([question_group(MOVED), tools_group(MOVED)]));
+        }
+    }
+
+    #[test]
+    fn neither_hook_of_the_tools_stands_for_the_other() {
+        for (kept, lost) in [(tools_group(EXE), question_group(EXE)), (question_group(EXE), tools_group(EXE))] {
+            let mut some = working();
+            some["hooks"]["PreToolUse"] = json!([kept]);
+            let some = some.to_string();
+            assert_eq!(status(&some, Path::new(EXE)), Ok(Hooks::Partial));
+            assert_eq!(parse(&add_ours(&some).unwrap())["hooks"]["PreToolUse"], json!([kept, lost]));
+        }
+        // The question's is of the oldest kind.
+        let old = json!([{ "matcher": "AskUserQuestion", "hooks": [{ "type": "http", "url": url() }] }]);
+        let new = add_ours(&json!({ "hooks": { "PreToolUse": old } }).to_string()).unwrap();
+        assert_eq!(parse(&new)["hooks"]["PreToolUse"], json!([question_group(EXE), tools_group(EXE)]));
+        // On any other event it does not matter how the user has it called.
+        let mut all = working();
+        all["hooks"]["Stop"][0]["hooks"][0]["async"] = true.into();
+        assert_eq!(status(&all.to_string(), Path::new(EXE)), Ok(Hooks::Installed));
+    }
+
+    #[test]
+    fn other_hooks_for_tools_are_kept() {
+        let echo = json!({ "type": "command", "command": "echo", "async": true });
+        let foreign = json!([
+            { "matcher": "^(?!AskUserQuestion$).*", "hooks": [echo] },
+            { "matcher": "Bash", "hooks": [echo, { "type": "command", "command": EXE, "args": ["--baska"], "async": true }] },
+        ]);
+        let settings = json!({ "hooks": { "PreToolUse": foreign } });
+        let before = serde_json::to_string_pretty(&settings).unwrap();
+        assert_eq!(status(&before, Path::new(EXE)), Ok(Hooks::Missing));
+        let after = add_ours(&before).unwrap();
+        let mut expected = foreign.clone();
+        expected.as_array_mut().unwrap().extend([question_group(EXE), tools_group(EXE)]);
+        assert_eq!(parse(&after)["hooks"]["PreToolUse"], expected);
+        assert_eq!(add_ours(&after).unwrap(), after);
+        assert_eq!(remove_ours(&after).unwrap(), before);
+        // One that shares our group stays in it.
+        let mut shared = parse(&after);
+        shared["hooks"]["PreToolUse"][3]["hooks"].as_array_mut().unwrap().push(echo.clone());
+        let left = parse(&remove_ours(&shared.to_string()).unwrap());
+        let mut expected = foreign;
+        expected.as_array_mut().unwrap().push(json!({ "matcher": TOOLS.1, "hooks": [echo] }));
+        assert_eq!(left["hooks"]["PreToolUse"], expected);
+    }
+
+    #[test]
+    fn an_old_install_is_told_but_only_changed_when_asked() {
+        let folder = Folder::new("update");
+        let (files, exe) = (two_files(&folder), Path::new(EXE));
+        let old = before_tools(USER);
+        write(&files.used, &old);
+        assert_eq!(status_in(&files, exe), Ok(Health { hooks: Hooks::Partial, blocker: None }));
+        assert_eq!(fs::read_to_string(&files.used).unwrap(), old);
+        assert_eq!(add_in(&files, exe), Ok(()));
+        assert_eq!(status_in(&files, exe), Ok(Health { hooks: Hooks::Installed, blocker: None }));
+        let once = fs::read_to_string(&files.used).unwrap();
+        assert_eq!(add_in(&files, exe), Ok(()));
+        assert_eq!(fs::read_to_string(&files.used).unwrap(), once);
+        // One backup, of what was there before.
+        assert_eq!(fs::read_dir(files.used.parent().unwrap()).unwrap().count(), 2);
+        assert_eq!(remove_in(&files, exe), Ok(()));
+        assert_eq!(fs::read_to_string(&files.used).unwrap(), USER);
     }
 
     #[test]

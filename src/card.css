@@ -30,6 +30,8 @@
 #card .dot.working { background: #2f6fd8; }
 #card .project { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 #card .status, #card .time { white-space: nowrap; }
+/* The name of a tool can be long. */
+#card .status { overflow: hidden; max-width: 140px; text-overflow: ellipsis; }
 #card .time { text-align: right; font-variant-numeric: tabular-nums; }
 #card .empty { grid-column: 1 / -1; align-self: center; padding: 0 8px; text-align: center; }
 @keyframes card { from { opacity: 0; transform: translateY(6px); } }

@@ -151,6 +151,7 @@ Samet istedi (2026-12-26, 0.5.0). Metinler ve sayılar Claude'un önerisi, elle 
 Sonraki sürüm, 2. faz. Ayrıntılar Claude'un önerisi, elle denemede kesinleşecek.
 
 - Susturma: tepsi menüsünde **5 dakika sustur** ve **30 dakika sustur**. Bu sürede balon, ortaya gelme, ses ve video durdurma yoktur; süre bitince kendiliğinden açılır, istenirse menüden erken bitirilir. Bitince hâlâ görülmemiş uyarılar balondan başlar. Uygulama yeniden açılırsa susturma sürmez.
+- Oturuma özel susturma (0.6.0): oturum kartındaki zille, bkz. "Oturum kartı". Tepsideki susturma ondan bağımsızdır.
 - 30 saniyeden kısa süren işte "bitti" yalnızca balondur, ortaya gelmez. Süre bilinmiyorsa uzun sayılır. Sabır ayarı bu 30 saniyeyi değiştirmez.
 - Hareket alanı: ayarlarda çalışma alanının genişliğine göre başlangıç ve bitiş yüzdesi. Varsayılan %0-%100 değildir: ayar yapılmadıysa eski kısa gezinti sürer. Elle bırakılan yer serbesttir, kendi yürüyüşü aralıkta kalır. Uyarıda ortaya gelme aralıktan etkilenmez.
 
@@ -245,6 +246,12 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
 - Satıra tıklayınca o oturumun penceresi öne gelir ve uyarısı görülmüş sayılır. Penceresi bulunamayan satır tıklanamaz.
 - Yalnızca sakinken ve balon varken açılır; sürüklerken, dövülürken, sevilirken, inerken ve maskot ortadayken açılmaz. Fare karttan ve maskottan ayrılınca kapanır. Kart açıkken maskot gezinmez.
 - Kart yalnızca açıkken bilgi ister; hiçbir şey diske yazılmaz.
+- Zil (0.6.0): her satırın sonunda durur, tıkladıkça sırayla değişir: hepsi → yalnızca balon → sessiz → hepsi. Pencereyi açmaz, kartı kapatmaz.
+  - Yalnızca balon: o oturumun uyarısı balonda kalır. Maskot ortaya yürümez, ses çıkmaz, video durmaz, sinirlenmez.
+  - Sessiz: uyarı çıkmaz, `+1` sayısına girmez, durumu yine izlenir. Cevap bekliyorsa kartta yine cevap bekleyenlerle en üsttedir; satırı kırmızı zeminlidir, zilinin üstü çizilidir.
+  - Yalnızca o oturumu etkiler. Zili açık oturumların uyarısı, daha yeni ya da kısa bir iş olsa da, yalnızca balondakinden önce gösterilir.
+  - Uyarı sürerken değişirse hemen geçerli olur; yaratığın o oturum için durdurduğu video devam eder. Yeniden "hepsi" olunca görülmemiş uyarı balondan başlar, görülmüş olan geri gelmez.
+  - Seçim yalnızca bellektedir, oturum bitince ya da süreci kapanınca silinir. Süreci kapanan sessiz oturumun bitişi ayrıca haber verilmez.
 
 ## Otomatik güncelleme
 0.4.0. Samet istedi (2026-12-26).
@@ -253,6 +260,7 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
 - Şunlardan biri varken kurmaz, bekler:
   - ekranda ya da gelmek üzere olan bir uyarı
   - susturma (süresi yeniden açılışta kaybolurdu)
+  - zili "hepsi"nde olmayan bir oturum (seçim yeniden açılışta kaybolurdu)
   - deneme
   - ilk tanışma balonu
   - yaratığın durdurduğu, henüz devam etmeyen video

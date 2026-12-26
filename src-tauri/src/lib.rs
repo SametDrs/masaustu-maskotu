@@ -30,6 +30,7 @@ pub fn run() {
             app::hold,
             app::cross,
             app::clicked,
+            app::bell,
             app::sessions,
             panel::ready,
             panel::custom_mascot,

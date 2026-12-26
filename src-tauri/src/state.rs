@@ -134,6 +134,27 @@ pub enum Status {
     Idle,
 }
 
+/// How much of a session's alerts gets through. The user picks it on the card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Bell {
+    All,
+    /// Its alerts never get past their bubble.
+    Balloon,
+    /// It raises none.
+    Silent,
+}
+
+impl Bell {
+    fn next(self) -> Self {
+        match self {
+            Bell::All => Bell::Balloon,
+            Bell::Balloon => Bell::Silent,
+            Bell::Silent => Bell::All,
+        }
+    }
+}
+
 /// A row of the card. Never a command, an input or a path.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Listed {
@@ -142,6 +163,7 @@ pub struct Listed {
     pub status: Status,
     /// How long it has been waiting or working; `None` for the rest.
     pub seconds: Option<u64>,
+    pub bell: Bell,
 }
 
 enum Phase {
@@ -182,6 +204,8 @@ struct Session {
     idle: Option<Instant>,
     /// The turn is over but for tasks in the background, whose end will wake agy up.
     background: bool,
+    /// Ends with the session, and is kept nowhere else.
+    bell: Bell,
 }
 
 impl Session {
@@ -249,6 +273,15 @@ impl Session {
         self.seen = false;
     }
 
+    /// The alert starts over as a new one. If it has lingered it does not do so again.
+    fn retell(&mut self, now: Instant, alert: u64) {
+        let lingered = matches!(self.linger, Linger::On | Linger::Over);
+        self.alert_anew(now, alert);
+        if lingered {
+            self.linger = Linger::Over;
+        }
+    }
+
     /// Back to work, keeping the start of the turn.
     fn work(&mut self, now: Instant, alert: u64) {
         self.started.get_or_insert(now);
@@ -256,7 +289,8 @@ impl Session {
     }
 
     fn alerting(&self) -> bool {
-        !self.seen && matches!(self.phase, Phase::Waiting(_) | Phase::Done { .. } | Phase::Failed)
+        let news = matches!(self.phase, Phase::Waiting(_) | Phase::Done { .. } | Phase::Failed);
+        news && !self.seen && self.bell != Bell::Silent
     }
 
     fn lingering(&self) -> bool {
@@ -265,7 +299,7 @@ impl Session {
 
     /// Whether the alert, if there is one, never gets past its bubble.
     fn minor(&self) -> bool {
-        matches!(self.phase, Phase::Done { took } if is_short(took, speed()))
+        self.bell == Bell::Balloon || matches!(self.phase, Phase::Done { took } if is_short(took, speed()))
     }
 }
 
@@ -325,6 +359,7 @@ impl State {
             answered: None,
             idle: None,
             background: false,
+            bell: Bell::All,
         });
         // Not every event names its folder.
         if !e.project.is_empty() {
@@ -484,11 +519,24 @@ impl State {
         due.sort_by_key(|s| (s.since, s.alert));
         for session in due {
             self.events += 1;
-            let lingered = matches!(session.linger, Linger::On | Linger::Over);
-            session.alert_anew(now, self.events);
-            if lingered {
-                session.linger = Linger::Over;
-            }
+            session.retell(now, self.events);
+        }
+    }
+
+    /// The bell of the session was clicked. What is still unseen when it rings again is told anew.
+    pub fn bell(&mut self, session: &str, now: Instant) {
+        let Some(session) = self.sessions.get_mut(session) else { return };
+        session.bell = session.bell.next();
+        if session.bell == Bell::All && session.alerting() {
+            self.events += 1;
+            session.retell(now, self.events);
+        }
+    }
+
+    /// For a session that goes on in a new process.
+    pub fn reset_bell(&mut self, session: &str) {
+        if let Some(session) = self.sessions.get_mut(session) {
+            session.bell = Bell::All;
         }
     }
 
@@ -567,10 +615,11 @@ impl State {
         self.sessions.get(session).is_some_and(Session::alerting)
     }
 
-    /// Whether no session has an alert that is unseen, or about to be raised by `settle`.
+    /// Whether no session has an alert that is unseen, or about to be raised by `settle`, nor a bell
+    /// that a restart of the app would forget.
     pub fn quiet(&self) -> bool {
         let coming = |s: &Session| s.approval.0 && matches!(s.phase, Phase::Working);
-        !self.sessions.values().any(|s| s.alerting() || coming(s))
+        !self.sessions.values().any(|s| s.alerting() || coming(s) || s.bell != Bell::All)
     }
 
     /// Running subagents over all sessions.
@@ -612,7 +661,8 @@ impl State {
                 };
                 let seconds = (rank == 0 || status == Status::Working)
                     .then(|| now.saturating_duration_since(from).as_secs());
-                let row = Listed { session: id.clone(), project: s.project.clone(), status, seconds };
+                let (session, project) = (id.clone(), s.project.clone());
+                let row = Listed { session, project, status, seconds, bell: s.bell };
                 ((rank, from, s.alert), row)
             })
             .collect();
@@ -626,27 +676,31 @@ impl State {
 
     /// Like `view`, but an alert for which `hold(session, since)` is true looks like work.
     pub fn view_holding(&self, now: Instant, hold: impl Fn(&str, Instant) -> bool) -> View {
+        const WORK: u8 = 7;
         // Lowest rank wins, then the one furthest in its stages, then the lower alert number so ties
         // are stable. An alert that stays at its bubble, for now or for good, comes after every one
-        // that moves on: it must not keep that from its stages. Calm work is Claude's first, so the
-        // mascot does not change with every step.
+        // that moves on: it must not keep that from its stages. A session with only its bubble left
+        // comes after all that have their bell, and a silent one that waits is as good as seen, but
+        // comes last. Calm work is Claude's first, so the mascot does not change with every step.
         let best = self
             .sessions
             .iter()
             .filter_map(|(id, s)| {
                 let held = s.alerting() && hold(id, s.since);
                 let stays = s.lingering() || s.minor();
-                let rank = match (&s.phase, s.seen) {
-                    _ if held => 5,
-                    (Phase::Waiting(_), false) if !stays => 0,
-                    (Phase::Done { .. } | Phase::Failed, false) if !stays => 1,
-                    (Phase::Waiting(_), false) => 2,
-                    (Phase::Done { .. } | Phase::Failed, false) => 3,
-                    (Phase::Waiting(_), true) => 4,
-                    (Phase::Working, _) => 5,
+                let balloon = s.bell == Bell::Balloon;
+                let rank = match (&s.phase, s.alerting()) {
+                    _ if held => WORK,
+                    (Phase::Waiting(_), true) if !stays => 0,
+                    (Phase::Done { .. } | Phase::Failed, true) if !stays => 1,
+                    (Phase::Waiting(_), true) => if balloon { 4 } else { 2 },
+                    (Phase::Done { .. } | Phase::Failed, true) => if balloon { 5 } else { 3 },
+                    (Phase::Waiting(_), false) if s.bell == Bell::Silent => WORK + 1,
+                    (Phase::Waiting(_), false) => 6,
+                    (Phase::Working, _) => WORK,
                     _ => return None,
                 };
-                let second = rank == 5 && s.agent != Agent::Claude;
+                let second = rank == WORK && s.agent != Agent::Claude;
                 Some(((rank, second, s.from, s.alert), id, s, held))
             })
             .min_by_key(|(key, ..)| *key);
@@ -663,7 +717,8 @@ impl State {
         };
         let age_at = self.frozen.map_or(now, |from| from.min(now));
         let age = age_at.saturating_duration_since(s.from);
-        let nudge = if s.lingering() { Stage::Bubble } else { stage_at(age, self.speed()) };
+        let stays = s.lingering() || s.minor();
+        let nudge = if stays { Stage::Bubble } else { stage_at(age, self.speed()) };
         let project = &s.project;
         let mut question = false;
         let (mood, mut stage, mut text) = match &s.phase {
@@ -689,13 +744,12 @@ impl State {
                 } else {
                     format!("{project} bitti")
                 };
-                let stage = if s.minor() { Stage::Bubble } else { nudge };
-                (Mood::Done, stage, text)
+                (Mood::Done, nudge, text)
             }
             Phase::Failed => (Mood::Failed, nudge, format!("{project} hata verdi")),
             Phase::Working | Phase::Idle => (Mood::Work, Stage::Calm, String::new()),
         };
-        if s.seen {
+        if !s.alerting() {
             stage = Stage::Calm;
             text.clear();
             question = false;
@@ -2034,6 +2088,207 @@ mod tests {
         s.apply(agy("b", Kind::Working), t + secs(100));
         s.apply(agy("b", Kind::Working), t + secs(160));
         assert_eq!(s.list(t + secs(170))[1].seconds, Some(70));
+    }
+
+    /// Clicks the bell until it is at that level.
+    fn ring(state: &mut State, session: &str, bell: Bell, now: Instant) {
+        for _ in 0..3 {
+            if state.sessions[session].bell == bell {
+                return;
+            }
+            state.bell(session, now);
+        }
+        panic!("no such level");
+    }
+
+    #[test]
+    fn the_bell_goes_round() {
+        let t = Instant::now();
+        let mut s = alerting(t);
+        let mut levels = vec![];
+        for _ in 0..4 {
+            levels.push(s.list(t)[0].bell);
+            s.bell("a", t);
+        }
+        assert_eq!(levels, [Bell::All, Bell::Balloon, Bell::Silent, Bell::All]);
+        assert_eq!(serde_json::to_string(&levels).unwrap(), r#"["all","balloon","silent","all"]"#);
+        // It makes no session.
+        s.bell("b", t);
+        assert!(!s.knows("b"));
+    }
+
+    #[test]
+    fn a_balloon_is_all_there_is_of_any_alert() {
+        let t = Instant::now();
+        for (kind, mood, text) in [
+            (waiting("Bash", json!(1)), Mood::Wait, "sbypass: Bash onayı bekliyor"),
+            (waiting(QUESTION_TOOL, json!(1)), Mood::Wait, "sbypass: sana soru sordu"),
+            (done(), Mood::Done, "sbypass bitti"),
+            (Kind::Failed, Mood::Failed, "sbypass hata verdi"),
+        ] {
+            let mut s = State::new();
+            s.apply(event("a", kind), t);
+            ring(&mut s, "a", Bell::Balloon, t);
+            for second in [0, 10, 40, 3600] {
+                check(&s, t + secs(second), mood, Stage::Bubble);
+                assert_eq!(s.view(t + secs(second)).text, text);
+            }
+            // There is nothing to hold it at.
+            assert!(!s.may_linger());
+        }
+    }
+
+    #[test]
+    fn a_silent_session_raises_nothing_but_is_followed() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(event("a", Kind::TurnStarted), t);
+        ring(&mut s, "a", Bell::Silent, t);
+        check(&s, t, Mood::Work, Stage::Calm);
+        for (kind, status, mood) in [
+            (waiting("Bash", json!(1)), Status::Approval, Mood::Wait),
+            (tool_done("Bash", json!(1)), Status::Working, Mood::Work),
+            (waiting(QUESTION_TOOL, json!(1)), Status::Question, Mood::Wait),
+            (done(), Status::Done, Mood::Sleep),
+            (Kind::Failed, Status::Failed, Mood::Sleep),
+            (Kind::TurnStarted, Status::Working, Mood::Work),
+        ] {
+            s.apply(event("a", kind), t);
+            assert_eq!(s.list(t)[0].status, status);
+            assert!(!s.alerting("a") && !s.untold("a") && !s.may_linger());
+            for second in [0, 40, 3600] {
+                let view = s.view(t + secs(second));
+                assert_eq!((view.mood, view.stage, view.alert), (mood, Stage::Calm, 0), "{status:?}");
+                assert!(view.text.is_empty() && !view.question);
+            }
+        }
+    }
+
+    #[test]
+    fn a_balloon_never_comes_before_an_alert_with_its_bell() {
+        let t = Instant::now();
+        let mut muted = alerting(t);
+        ring(&mut muted, "a", Bell::Balloon, t);
+        let shown = |s: &State, second: u64| {
+            let view = s.view(t + secs(second));
+            (view.session.unwrap(), view.stage)
+        };
+        // An end, though "a" is older and waits for an answer.
+        muted.apply(event("b", Kind::Failed), t + secs(5));
+        assert_eq!(shown(&muted, 5), ("b".into(), Stage::Bubble));
+        assert_eq!(shown(&muted, 45), ("b".into(), Stage::Sulk));
+        assert!(muted.view(t + secs(45)).text.ends_with(" (+1)"));
+        muted.seen("b");
+        assert_eq!(shown(&muted, 45), ("a".into(), Stage::Bubble));
+        // One that lingers, and a short job.
+        muted.apply(event("b", waiting("Bash", json!(1))), t + secs(50));
+        muted.linger(t + secs(50), BUSY, |_| false);
+        assert!(muted.sessions["b"].lingering());
+        assert_eq!(shown(&muted, 60), ("b".into(), Stage::Bubble));
+        muted.apply(event("b", Kind::TurnStarted), t + secs(60));
+        assert_eq!(shown(&muted, 60), ("a".into(), Stage::Bubble));
+        muted.apply(event("b", done()), t + secs(61));
+        assert_eq!(shown(&muted, 61), ("b".into(), Stage::Bubble));
+    }
+
+    #[test]
+    fn a_silent_session_hides_nothing_and_is_not_counted() {
+        let t = Instant::now();
+        let mut s = alerting(t);
+        ring(&mut s, "a", Bell::Silent, t);
+        s.apply(event("b", Kind::TurnStarted), t);
+        // Not even the work of another one.
+        let view = s.view(t);
+        assert_eq!((view.session.as_deref(), view.mood), (Some("b"), Mood::Work));
+        s.apply(event("b", waiting("Bash", json!(1))), t);
+        check_every_stage(&s, t, Mood::Wait);
+        let view = s.view(t);
+        assert_eq!((view.session.as_deref(), view.text.as_str()), (Some("b"), "sbypass: Bash onayı bekliyor"));
+    }
+
+    #[test]
+    fn an_alert_follows_the_bell_at_once() {
+        let t = Instant::now();
+        let mut s = alerting(t);
+        s.linger(t, BUSY, |_| false);
+        s.linger(t + secs(5), None, |_| false);
+        let late = t + secs(60);
+        let before = s.view(late);
+        assert_eq!(before.stage, Stage::Sulk);
+        s.bell("a", late);
+        check(&s, late, Mood::Wait, Stage::Bubble);
+        assert_eq!(s.view(late).alert, before.alert);
+        s.bell("a", late);
+        check(&s, late, Mood::Wait, Stage::Calm);
+        // Told anew, as after a mute, and it still lingers only once.
+        s.bell("a", late);
+        s.linger(late, BUSY, |_| true);
+        assert!(s.view(late).alert > before.alert);
+        check_every_stage(&s, late, Mood::Wait);
+    }
+
+    #[test]
+    fn the_bell_does_not_bring_back_what_was_seen() {
+        let t = Instant::now();
+        let mut s = alerting(t);
+        s.seen("a");
+        for _ in 0..3 {
+            s.bell("a", t);
+            check(&s, t, Mood::Wait, Stage::Calm);
+        }
+    }
+
+    #[test]
+    fn the_end_of_a_mute_leaves_the_bell_alone() {
+        let t = Instant::now();
+        let mut s = alerting(t);
+        s.apply(event("b", waiting("Bash", json!(1))), t);
+        ring(&mut s, "a", Bell::Balloon, t);
+        ring(&mut s, "b", Bell::Silent, t);
+        s.restart_alerts(t + secs(10));
+        let view = s.view(t + secs(100));
+        assert_eq!((view.session.as_deref(), view.stage), (Some("a"), Stage::Bubble));
+        assert!(!view.text.contains("(+"));
+    }
+
+    #[test]
+    fn the_bell_ends_with_the_session() {
+        let t = Instant::now();
+        let ends: [fn(&mut State, Instant); 3] = [
+            |s, t| s.apply(event("a", Kind::Closed), t),
+            |s, _| s.remove("a"),
+            |s, t| s.drop_silent(t + SILENCE),
+        ];
+        for end in ends {
+            let mut s = State::new();
+            s.apply(agy("a", Kind::Working), t);
+            ring(&mut s, "a", Bell::Silent, t);
+            end(&mut s, t);
+            assert!(!s.knows("a"));
+            s.apply(event("a", waiting("Bash", json!(1))), t);
+            assert_eq!(s.list(t)[0].bell, Bell::All);
+            check(&s, t, Mood::Wait, Stage::Bubble);
+        }
+    }
+
+    #[test]
+    fn a_silent_session_that_waits_is_still_at_the_top() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(event("work", Kind::TurnStarted), t);
+        s.apply(event("done", done()), t);
+        s.apply(event("a", waiting("Bash", json!(1))), t + secs(5));
+        ring(&mut s, "a", Bell::Silent, t + secs(5));
+        let rows = s.list(t + secs(65));
+        let expected = Listed {
+            session: "a".into(),
+            project: "sbypass".into(),
+            status: Status::Approval,
+            seconds: Some(60),
+            bell: Bell::Silent,
+        };
+        assert_eq!((rows.len(), &rows[0]), (3, &expected));
+        assert!(rows[1..].iter().all(|row| row.bell == Bell::All));
     }
 
     #[test]

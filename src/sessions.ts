@@ -1,10 +1,13 @@
 /** What the session card shows, without the page. */
 export type Status = "approval" | "question" | "done" | "failed" | "working" | "idle";
+/** How much of its alerts gets through. */
+export type Bell = "all" | "balloon" | "silent";
 export type Row = {
   session: string;
   project: string;
   status: Status;
   seconds: number | null; // only while waiting or working
+  bell: Bell;
   window: boolean; // clicking it can bring a window forward
 };
 
@@ -22,6 +25,18 @@ const WORDS: Record<Status, string> = {
 
 export const label = (row: Pick<Row, "status">) => WORDS[row.status];
 
+const BELLS: Record<Bell, string> = {
+  all: "Uyarılar açık",
+  balloon: "Yalnızca balon",
+  silent: "Sessiz",
+};
+
+export const bellLabel = (row: Pick<Row, "bell">) => BELLS[row.bell];
+
+/** Whether it waits for an answer without a word: then only the card tells. */
+export const unheard = (row: Pick<Row, "status" | "bell">) =>
+  row.bell === "silent" && (row.status === "approval" || row.status === "question");
+
 export function ago(seconds: number): string {
   const minutes = Math.floor(seconds / 60);
   if (minutes < 1) return "<1 dk";
@@ -31,11 +46,11 @@ export function ago(seconds: number): string {
 
 /** Stands in for the app in a browser. */
 export const SAMPLE: Row[] = [
-  { session: "a", project: "portfolyo", status: "approval", seconds: 70, window: true },
-  { session: "b", project: "adisyon", status: "done", seconds: null, window: true },
-  { session: "c", project: "sbypass", status: "working", seconds: 260, window: true },
-  { session: "d", project: "cok-uzun-adli-bir-proje-klasoru-ornegi", status: "working", seconds: 3900, window: false },
-  { session: "e", project: "deneme", status: "idle", seconds: null, window: false },
+  { session: "a", project: "portfolyo", status: "approval", seconds: 70, bell: "silent", window: true },
+  { session: "b", project: "adisyon", status: "done", seconds: null, bell: "all", window: true },
+  { session: "c", project: "sbypass", status: "working", seconds: 260, bell: "balloon", window: true },
+  { session: "d", project: "cok-uzun-adli-bir-proje-klasoru-ornegi", status: "working", seconds: 3900, bell: "all", window: false },
+  { session: "e", project: "deneme", status: "idle", seconds: null, bell: "all", window: false },
 ];
 
 /** Whether an answer about the sessions is still to be shown, on a card that is `open` or not yet.

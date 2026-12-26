@@ -106,7 +106,7 @@ const knocked = new Map<number, number>();
 let sentHitbox = "[null,null]";
 let wanted = "";
 let audio: AudioContext | undefined;
-const card = new Card(pick, draw);
+const card = new Card(pick, ring, draw);
 const still = new Still(openCard);
 const homes = new Homes(({ home, screen }) => invoke("set_home", { home, screen }));
 // Set while the card is open: asks again what it shows.
@@ -816,6 +816,11 @@ function leaveCard() {
 function pick(session: string) {
   if (isTauri()) void invoke("clicked", { session });
   closeCard();
+}
+
+/** The bell of a row was clicked. The card stays, and shows at once what came of it. */
+function ring(session: string) {
+  if (isTauri()) void invoke("bell", { session }).then(() => listing?.()).catch(console.error);
 }
 
 function sessionCard() {

@@ -1,15 +1,25 @@
 /* The empty foot reaches down to the creature. */
 #card { position: absolute; left: 0; top: 0; box-sizing: border-box; width: max-content; min-width: 220px;
   max-width: min(380px, 90vw); padding-bottom: 12px; user-select: none; }
-#card .sessions { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; grid-auto-rows: 28px;
+#card .sessions { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto; grid-auto-rows: 28px;
   column-gap: 8px; max-height: 224px; overflow-y: auto; padding: 4px; border: 2px solid #2b2a33;
   border-radius: 14px; background: #fff; color: #2b2a33; box-shadow: 0 0 0 2px #fff, 0 4px 14px rgb(0 0 0 / 0.35);
   font: 600 13px/1.35 "Segoe UI", sans-serif; animation: card 150ms ease-out; }
-#card .row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center;
+#card .row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; border-radius: 8px; }
+#card .session { display: grid; grid-column: 1 / -2; grid-template-columns: subgrid; align-items: center;
   padding: 0 8px; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; text-align: left; }
-#card button.row { cursor: pointer; }
-#card button.row:hover { background: #ece9f5; }
-#card div.row { color: #6d6b78; cursor: default; }
+#card button { cursor: pointer; }
+#card button:hover { background: #ece9f5; }
+#card span.session { color: #6d6b78; cursor: default; }
+/* It waits in silence. */
+#card .unheard { background: #fbe3df; }
+#card .unheard .status { color: #a82a18; }
+#card .unheard button:hover { background: #f5cdc6; }
+#card .bell { display: grid; width: 28px; padding: 0; border: 0; border-radius: 8px; background: none; color: #6d6b78;
+  place-items: center; }
+#card .bell.silent { color: #a82a18; }
+#card .bell svg { width: 16px; height: 16px; fill: none; stroke: currentcolor; stroke-width: 2;
+  stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
 #card .dot { width: 9px; height: 9px; border-radius: 50%; background: #b8b6c2; }
 #card .dot.approval { background: #d8432f; }
 #card .dot.question { background: #e8961e; }

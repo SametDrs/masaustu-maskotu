@@ -1,11 +1,27 @@
 import "./card.css";
-import { ago, label, Press, type Row } from "./sessions";
+import { ago, bellLabel, label, Press, unheard, type Bell, type Row } from "./sessions";
+
+const picture = (lines: string) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${lines}"/></svg>`;
+const BELL = "M12 3a6 6 0 0 0-6 6v4l-2 4h16l-2-4V9a6 6 0 0 0-6-6zM10 20.5h4";
+const PICTURES: Record<Bell, string> = {
+  all: picture(BELL),
+  balloon: picture("M5 4h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"),
+  silent: picture(`${BELL}M3 3l18 18`),
+};
 
 function cell(name: string, text: string) {
   const span = document.createElement("span");
   span.className = name;
   span.textContent = text;
   return span;
+}
+
+function button(name: string, clicked: () => void) {
+  const element = document.createElement("button");
+  element.type = "button";
+  element.className = name;
+  element.addEventListener("click", clicked);
+  return element;
 }
 
 /** The list of sessions above the creature. Its element reaches down to the creature, so the pointer
@@ -16,8 +32,13 @@ export class Card {
   private drawn = "";
   private press = new Press<Row[]>((rows) => this.draw(rows));
 
-  /** `late`: the card changed by itself, so its place may have to. */
-  constructor(private picked: (session: string) => void, late: () => void) {
+  /** `rung`: the bell of a session was clicked. `late`: the card changed by itself, so its place may
+   *  have to. */
+  constructor(
+    private picked: (session: string) => void,
+    private rung: (session: string) => void,
+    late: () => void,
+  ) {
     this.element.id = "card";
     this.element.hidden = true;
     this.list.className = "sessions";
@@ -46,16 +67,23 @@ export class Card {
     if (!texts.length) return this.list.replaceChildren(cell("empty", "Açık oturum yok"));
     const { scrollTop } = this.list;
     this.list.replaceChildren(...texts.map((row) => {
-      const line = document.createElement(row.window ? "button" : "div");
-      line.className = "row";
-      if (line instanceof HTMLButtonElement) {
-        line.type = "button";
-        line.addEventListener("click", () => this.picked(row.session));
+      const line = document.createElement("div");
+      line.className = unheard(row) ? "row unheard" : "row";
+      let session: HTMLElement;
+      if (row.window) {
+        session = button("session", () => this.picked(row.session));
       } else {
-        line.title = "Penceresi bulunamadı";
+        session = cell("session", "");
+        session.title = "Penceresi bulunamadı";
       }
       const dot = cell(`dot ${row.status}`, "");
-      line.append(dot, cell("project", row.project), cell("status", label(row)), cell("time", row.seconds));
+      session.append(dot, cell("project", row.project), cell("status", label(row)), cell("time", row.seconds));
+      // Beside the session and not in it, so a click is only for one of them.
+      const bell = button(`bell ${row.bell}`, () => this.rung(row.session));
+      bell.innerHTML = PICTURES[row.bell];
+      bell.title = bellLabel(row);
+      bell.ariaLabel = `${row.project}: ${bellLabel(row)}`;
+      line.append(session, bell);
       return line;
     }));
     this.list.scrollTop = scrollTop;

@@ -5,6 +5,7 @@ fn main() {
         "hold",
         "cross",
         "clicked",
+        "bell",
         "sessions",
         "ready",
         "custom_mascot",

@@ -388,6 +388,8 @@ struct Terminal {
     newest: u64,
     /// The newest lookup is not answered yet, so `window` may be out of date.
     pending: bool,
+    /// The process has ended, and what it finished is still to be told.
+    gone: bool,
 }
 
 impl Terminal {
@@ -606,6 +608,10 @@ impl<D: Desktop> Engine<D> {
         };
         let terminal = self.terminals.entry(session.clone()).or_default();
         if terminal.pid != pid || (created.is_some() && terminal.created != created) {
+            // Resumed before that was seen. The bell went with the old process.
+            if terminal.gone {
+                self.state.reset_bell(&session);
+            }
             *terminal = Terminal { pid, created, first: self.lookups + 1, ..Terminal::default() };
         }
         if submitted {
@@ -670,6 +676,7 @@ impl<D: Desktop> Engine<D> {
             } else if gone {
                 state.end_helpers(session);
             }
+            terminal.gone = gone;
             keep
         });
     }
@@ -1091,6 +1098,13 @@ impl<D: Desktop> Engine<D> {
         window
     }
 
+    /// The bell of the session was clicked. Whatever its next level is, the video no longer stays
+    /// paused for what this session has asked so far.
+    pub fn bell(&mut self, session: &str, now: Instant) {
+        self.state.bell(session, now);
+        self.pauses.list.retain(|p| p.session != session);
+    }
+
     fn settled_fullscreen(&mut self, now: Instant) -> bool {
         let raw = self.desktop.fullscreen();
         let settled = *self.fullscreen.get_or_insert(raw);
@@ -1325,6 +1339,8 @@ enum Message {
     /// The hint was clicked.
     Met,
     Clicked(String),
+    /// The bell of that session was clicked on the card.
+    Bell(String),
     /// The card asks what to show.
     List(Sender<Vec<Row>>),
     /// Whether the app can be updated now.
@@ -1472,6 +1488,12 @@ fn may_leave(answer: &SyncSender<bool>, idle: bool) -> bool {
 #[tauri::command]
 pub fn clicked(session: String, link: tauri::State<'_, Link>) {
     let _ = link.engine.send(Message::Clicked(session));
+}
+
+/// The bell of a row was clicked. The answer to a later `sessions` has the new level.
+#[tauri::command]
+pub fn bell(session: String, link: tauri::State<'_, Link>) {
+    let _ = link.engine.send(Message::Bell(session));
 }
 
 /// What the card shows; nothing if the engine does not answer.
@@ -1723,6 +1745,10 @@ fn run_engine(overlay: Overlay, tray: Tray, rx: Receiver<Message>, tx: Sender<Me
             }
             Ok(Message::Clicked(session)) => {
                 bring(engine.clicked(&session, Instant::now()));
+                due = Instant::now();
+            }
+            Ok(Message::Bell(session)) => {
+                engine.bell(&session, Instant::now());
                 due = Instant::now();
             }
             Ok(Message::List(answer)) => {
@@ -2028,6 +2054,7 @@ mod tests {
     use super::*;
     use crate::media::Playback;
     use crate::settings::Patience;
+    use crate::state::Bell;
     use std::cell::Cell;
     use std::rc::Rc;
     use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -5161,9 +5188,176 @@ mod tests {
         assert_eq!(windows, [("a", true), ("b", false), ("c", false)]);
         let told = serde_json::to_value(&rows[0]).unwrap();
         let expected = serde_json::json!(
-            { "session": "a", "project": "p", "status": "approval", "seconds": 2, "window": true }
+            { "session": "a", "project": "p", "status": "approval", "seconds": 2, "bell": "all", "window": true }
         );
         assert_eq!(told, expected);
+    }
+
+    /// Clicks the bell that often, from its first level.
+    fn bell(e: &mut Engine<Fake>, session: &str, clicks: u32, now: Instant) {
+        for _ in 0..clicks {
+            e.bell(session, now);
+        }
+    }
+    const BALLOON: u32 = 1;
+    const SILENT: u32 = 2;
+
+    #[test]
+    fn a_session_with_only_its_balloon_neither_walks_nor_pauses() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[("a", 1, 10)], t);
+        e.ready();
+        bell(&mut e, "a", BALLOON, t);
+        let first = e.tick(t);
+        assert!(first.raise && first.payload.unwrap().view.stage == Stage::Bubble);
+        for second in 1..700 {
+            let tick = e.tick(t + Duration::from_secs(second));
+            assert!(tick.video.is_empty() && !tick.raise && tick.payload.is_none(), "{second}");
+        }
+    }
+
+    #[test]
+    fn a_silent_session_shows_nothing() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[("a", 1, 10)], t);
+        e.ready();
+        bell(&mut e, "a", SILENT, t);
+        for second in 0..60 {
+            let tick = e.tick(t + Duration::from_secs(second));
+            assert!(tick.video.is_empty() && !tick.raise && calm(&tick), "{second}");
+        }
+        e.event(event("a", Kind::Done { background: false }), Some(1), t + MINUTE);
+        for second in 60..120 {
+            let tick = e.tick(t + Duration::from_secs(second));
+            assert!(tick.video.is_empty() && !tick.raise && calm(&tick), "{second}");
+        }
+        assert_eq!(e.shortcut(t + 2 * MINUTE), None);
+    }
+
+    #[test]
+    fn the_bell_of_one_session_leaves_the_others_alone() {
+        for clicks in [BALLOON, SILENT] {
+            let t = Instant::now();
+            let (mut e, _) = engine(&[("a", 1, 10), ("b", 2, 20)], t);
+            bell(&mut e, "a", clicks, t);
+            for (second, stage) in [(0, Stage::Bubble), (10, Stage::Center), (20, Stage::Flushed)] {
+                assert!(e.tick(t + Duration::from_secs(second)).video.is_empty());
+                assert_eq!((e.view.session.as_deref(), e.view.stage), (Some("b"), stage));
+            }
+            assert_eq!(e.tick(t + Duration::from_secs(30)).video, [Action::PauseVideo]);
+        }
+    }
+
+    #[test]
+    fn the_bell_lets_the_video_go_on_at_once() {
+        let t = Instant::now();
+        let (mut e, _) = paused(1, t);
+        e.bell("a", t);
+        let tick = e.tick(t);
+        assert_eq!(tick.video, [Action::ResumeVideo]);
+        assert_eq!(tick.payload.unwrap().view.stage, Stage::Bubble);
+        e.bell("a", t);
+        let tick = e.tick(t);
+        assert!(tick.video.is_empty() && tick.payload.unwrap().view.stage == Stage::Calm);
+        // All of it again: from the start, and the video is paused in its time.
+        e.bell("a", t);
+        let tick = e.tick(t);
+        assert!(tick.video.is_empty() && tick.raise);
+        assert_eq!(e.view.stage, Stage::Bubble);
+        assert_eq!(video(&mut e, t, 29), []);
+        assert_eq!(video(&mut e, t, 30), [Action::PauseVideo]);
+    }
+
+    #[test]
+    fn the_bell_touches_only_a_video_the_app_has_paused() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[("a", 1, 10)], t);
+        e.tick(t + ms(29_000));
+        for _ in 0..3 {
+            e.bell("a", t + ms(29_000));
+            assert!(e.tick(t + ms(29_000)).video.is_empty());
+        }
+    }
+
+    #[test]
+    fn the_video_stays_paused_for_another_session_that_has_its_bell() {
+        let t = Instant::now();
+        // Seen, but not answered.
+        let (mut e, fake) = paused(2, t);
+        assert_eq!(e.clicked("a", t), Some(10));
+        fake.front.set(10);
+        assert_eq!(video(&mut e, t, 30), [Action::PauseVideo]);
+        assert_eq!(e.view.session.as_deref(), Some("b"));
+        let now = t + ms(30_000);
+        e.bell("b", now);
+        assert_eq!(e.tick(now).video, []);
+        e.bell("a", now);
+        assert_eq!(e.tick(now).video, [Action::ResumeVideo]);
+        // Not shown yet, because it came second: it takes over without a gap.
+        let (mut e, _) = engine(&[("a", 1, 10), ("b", 2, 20)], t);
+        assert_eq!(e.tick(now).video, [Action::PauseVideo]);
+        e.bell("a", now);
+        assert_eq!(e.tick(now).video, [Action::PauseVideo]);
+        assert_eq!((e.view.session.as_deref(), e.view.stage), (Some("b"), Stage::Pause));
+    }
+
+    #[test]
+    fn a_mute_and_a_bell_do_not_undo_each_other() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[("a", 1, 10)], t);
+        e.mute(Some(5 * MINUTE), t);
+        bell(&mut e, "a", 3, t);
+        e.tick(t);
+        assert!(e.muted() && e.view.stage == Stage::Calm);
+        bell(&mut e, "a", SILENT, t);
+        e.mute(None, t);
+        e.tick(t);
+        assert_eq!(e.view.stage, Stage::Calm);
+    }
+
+    #[test]
+    fn the_bell_ends_with_the_process() {
+        for kind in [waiting(), Kind::Done { background: false }] {
+            let t = Instant::now();
+            let (mut e, fake) = engine(&[("a", 1, 10)], t);
+            e.event(event("a", kind), Some(1), t);
+            bell(&mut e, "a", SILENT, t);
+            fake.lives.borrow_mut().insert(1, Life::Gone);
+            e.tick(t);
+            assert!(e.list(t).is_empty() && e.terminals.is_empty());
+            e.event(event("a", waiting()), Some(2), t);
+            assert_eq!(e.list(t)[0].listed.bell, Bell::All);
+        }
+    }
+
+    #[test]
+    fn a_session_resumed_before_its_end_was_seen_has_its_bell_again() {
+        let t = Instant::now();
+        let (mut e, fake) = engine(&[("a", 1, 10)], t);
+        e.event(event("a", Kind::Done { background: false }), Some(1), t);
+        bell(&mut e, "a", BALLOON, t);
+        fake.lives.borrow_mut().insert(1, Life::Gone);
+        e.tick(t);
+        assert_eq!((e.view.stage, e.list(t)[0].listed.bell), (Stage::Bubble, Bell::Balloon));
+        e.event(event("a", Kind::TurnStarted), Some(2), t);
+        assert_eq!(e.list(t)[0].listed.bell, Bell::All);
+        // Another process alone does not mean that the first one has ended.
+        bell(&mut e, "a", BALLOON, t);
+        e.event(event("a", Kind::TurnStarted), Some(3), t);
+        assert_eq!(e.list(t)[0].listed.bell, Bell::Balloon);
+    }
+
+    #[test]
+    fn it_is_not_idle_while_a_bell_would_be_forgotten() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[], t);
+        e.event(event("a", Kind::Working), Some(1), t);
+        e.tick(t);
+        for idle in [false, false, true] {
+            e.bell("a", t);
+            e.tick(t);
+            assert_eq!(e.idle(), idle);
+        }
     }
 
     #[test]

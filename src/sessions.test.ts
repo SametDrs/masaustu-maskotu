@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { ago, label, Press, Still, stillWanted, type Status } from "./sessions";
+import { ago, bellLabel, label, Press, Still, stillWanted, unheard, type Bell, type Status } from "./sessions";
 
 test("time_is_told_in_minutes_and_hours", () => {
   const cases: [number, string][] = [
@@ -25,6 +25,21 @@ test("every_status_has_its_words", () => {
     ["idle", "boşta"],
   ];
   for (const [status, text] of cases) expect(label({ status })).toBe(text);
+});
+
+test("every_level_of_the_bell_has_its_words", () => {
+  const cases: [Bell, string][] = [
+    ["all", "Uyarılar açık"],
+    ["balloon", "Yalnızca balon"],
+    ["silent", "Sessiz"],
+  ];
+  for (const [bell, text] of cases) expect(bellLabel({ bell })).toBe(text);
+});
+
+test("only_a_silent_session_that_waits_is_unheard", () => {
+  const all: Status[] = ["approval", "question", "done", "failed", "working", "idle"];
+  expect(all.filter((status) => unheard({ status, bell: "silent" }))).toEqual(["approval", "question"]);
+  for (const bell of ["all", "balloon"] as const) expect(unheard({ status: "approval", bell })).toBe(false);
 });
 
 test("an_answer_opens_no_card_once_the_pointer_has_left", () => {

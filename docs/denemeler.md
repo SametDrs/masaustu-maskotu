@@ -96,3 +96,10 @@ Samet geliştirme derlemesinde iki adımda elle denedi ve "çalışıyor" dedi. 
 - v0.6.0 yayımlandıktan sonra kurulu 0.5.0 kendini güncelledi (kurulu sürüm kaydı 0.6.0, görünen ad "Masaüstü Maskotu"). Samet görünürde bir sorun görmedi.
 - Warp'ta karta tıklayınca sekme değişmiyor; bu sürümde beklenen durum.
 - Depo adı `masaustu-maskotu` oldu. Eski adresteki `latest.json` ve paket yönlendirmeyle aynı içerikle indi (`curl`). Yayındaki sürümler eski adrese bakıyor: bu hesapta `masaustu-yaratigi` adıyla yeni depo açılırsa yönlendirme biter ve güncelleme alamazlar.
+
+## 0.7.0: işe göre poz, süren araç, doğru sekme (2026-12-26)
+Samet'in isteğiyle elle denenmeden yayımlandı. Testler ve iki bağımsız inceleme yapıldı.
+
+- Geliştirme derlemesinde, ajanın kendi Windows Terminal penceresinde: aynı adlı 4 sekmeden doğrusu her seferinde seçildi (95-138 ms), geç başlayan yardımcı sekme adını bozmadı. Son dört düzeltmeden sonra yeniden denenmedi.
+- `claude -p` 2.1.358 ile: araç hook'unun eşleştiricisi Bash, Read, Edit ve MCP aracında çalıştı, `AskUserQuestion`'da çalışmadı; auto mode'un reddettiği araçta `PermissionDenied` geldi.
+- Denenmeyenler: Warp'ta sekme açma, gerçek tıklamalar ve balon, pozların ve süren aracın ekrandaki hâli, eski kurulumda **Yeniden kur**, hook'lu ve hook'suz hız farkı.

@@ -61,7 +61,7 @@ Aynı satır son olayın ne kadar önce geldiğini gösterir. "Bu açılışta o
 
 Diğer hook'lar ve ayarlar korunur. Dosya değişmeden önce yanına `settings.json.yedek-<tarih-saat>` adlı bir yedek alınır. Dosya geçerli JSON değilse (yorum satırı da buna dahil) dokunulmaz ve hata gösterilir. Açık Claude Code oturumları değişikliği görmezse yeniden başlat.
 
-Hook'lar kuruluyken uygulama, Claude Code oturumu açılınca ya da sürdürülünce kendiliğinden başlar, son oturum da kapanınca birkaç saniye içinde kapanır. Görmediğin bir "bitti" uyarısı varsa sen görene kadar bekler. Uygulama kapalıyken hook'lar sessizce geçer, sohbette hata göstermez. Tepsiden **Çık** yalnızca bir sonraki oturum açılana kadar geçerlidir. Uygulamayı yeni bir yere kurduysan ya da eski bir sürümden geçtiysen **Ayarlar > Claude bağlantısı** satırındaki **Yeniden kur** düğmesine bas. Bunu yapmazsan eski hook'lar uygulama kapalıyken sohbette hata göstermeye devam eder, 0.1.0'dan geçenlerde alt ajan yavruları da görünmez.
+Hook'lar kuruluyken uygulama, Claude Code oturumu açılınca ya da sürdürülünce kendiliğinden başlar, son oturum da kapanınca birkaç saniye içinde kapanır. Görmediğin bir "bitti" uyarısı varsa sen görene kadar bekler. Uygulama kapalıyken hook'lar sessizce geçer, sohbette hata göstermez. Tepsiden **Çık** yalnızca bir sonraki oturum açılana kadar geçerlidir. Uygulamayı yeni bir yere kurduysan ya da eski bir sürümden geçtiysen **Ayarlar > Claude bağlantısı** satırındaki **Yeniden kur** düğmesine bas. Bunu yapmazsan eski hook'lar uygulama kapalıyken sohbette hata göstermeye devam eder, 0.1.0'dan geçenlerde alt ajan yavruları da görünmez. 0.6.0 ve öncesinden geçenlerde işe göre pozlar ve kartta süren araç da ancak **Yeniden kur**'dan sonra çalışır.
 
 Uygulamayı kaldırmak hook'ları da siler.
 
@@ -102,7 +102,7 @@ Tepsi simgesinin menüsünden **Ayarlar**'ı aç. Değişiklikler hemen uygulan�
 `%APPDATA%\com.masaustuyaratigi.app\maskot\claude\` klasöründe `work`, `wait` gibi adlarla kendi görsellerin varsa listede **Claude** yerine **Benim** olarak onlar görünür (geliştirme derlemesinde yalnızca projedeki `maskot/claude/` okunur).
 
 ## Oturum kartı
-Fareyi maskotun üstünde kıpırdatmadan tutunca açık oturumların listesi çıkar. Her satırda proje, durum ve süre yazar: `portfolyo onay bekliyor 1 dk`, `sbypass çalışıyor 4 dk`. Cevap bekleyenler en üsttedir. Satıra tıklayınca o oturumun penceresi öne gelir; penceresi bulunamayan satır tıklanamaz. Fareyi çekince kart kapanır.
+Fareyi maskotun üstünde kıpırdatmadan tutunca açık oturumların listesi çıkar. Her satırda proje, durum ve süre yazar: `portfolyo onay bekliyor 1 dk`, `sbypass çalışıyor 4 dk`. Cevap bekleyenler en üsttedir. Bir araç 10 saniyeden uzun sürerse durum yerine adı ve süresi yazar: `sbypass Bash 12 dk`; komutun kendisi hiç görünmez. Satıra tıklayınca o oturumun penceresi öne gelir; penceresi bulunamayan satır tıklanamaz. Windows Terminal'de oturumun sekmesi de seçilir; Warp'ta da denenir ama bu henüz doğrulanmadı. Sekme bulunamazsa maskot hangi projenin sekmesine bakacağını oturum başına bir kez söyler. Fareyi çekince kart kapanır.
 
 Satırın sonundaki zil yalnızca o oturumun uyarılarını ayarlar. Tıkladıkça değişir:
 

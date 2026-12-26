@@ -1114,6 +1114,25 @@ mod tests {
             replay(&mut s, now, body("UserPromptSubmit").to_string().as_bytes());
             assert_eq!(at(&s, "a", now), (None, None));
         }
+        // Around a denial, which is told in the background as well and is the only end there is.
+        let denied = "PermissionDenied";
+        for events in [&["UserPromptSubmit", start, denied][..], &["UserPromptSubmit", denied, start]] {
+            let (mut s, now) = order(events);
+            check(&s, now, Mood::Work, Stage::Calm);
+            assert_eq!(at(&s, "a", now).0, None);
+            assert_eq!(s.running("a", now + LONG_TOOL), None);
+            assert_eq!(s.job("a", now + LONG_TOOL), None);
+            replay(&mut s, now, body("Stop").to_string().as_bytes());
+            check(&s, now, Mood::Done, Stage::Bubble);
+        }
+        // It answers nothing, and ends no other tool.
+        let (s, now) = order(&["UserPromptSubmit", ask, denied]);
+        check(&s, now, Mood::Wait, Stage::Bubble);
+        let (mut s, now) = order(&["UserPromptSubmit", start]);
+        let mut other = body(denied);
+        other["tool_use_id"] = "toolu_2".into();
+        replay(&mut s, now, other.to_string().as_bytes());
+        assert_eq!(at(&s, "a", now).0, Some("Bash".into()));
         // Never.
         let (s, now) = order(&["UserPromptSubmit", end]);
         assert_eq!(at(&s, "a", now), (None, Some(Job::Run)));

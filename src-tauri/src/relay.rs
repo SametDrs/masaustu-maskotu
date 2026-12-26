@@ -69,8 +69,8 @@ pub fn run_claude() -> ! {
         exit(0);
     });
     // Read even if nobody wants it: Claude Code may be told that the pipe broke otherwise.
-    let input = first_value(io::stdin().lock().take(CLAUDE_LIMIT));
-    if listening() {
+    let input = first_value(io::stdin().lock().take(CLAUDE_LIMIT)).filter(|input| !unwanted(input));
+    if input.is_some() && listening() {
         let _ = input.and_then(|input| {
             let pid = agent()?;
             post(app::port(), "claude", Some(pid), &claude_report(&input).to_string()).ok()
@@ -121,12 +121,26 @@ fn first_value(input: impl Read) -> Option<Value> {
     Deserializer::from_reader(input).into_iter().next()?.ok()
 }
 
+/// Whether the hook only tells that a tool starts, or that it was denied and never will.
+fn bare(input: &Value) -> bool {
+    let text = |key: &str| input.get(key).and_then(Value::as_str);
+    match text("hook_event_name") {
+        Some("PreToolUse") => text("tool_name") != Some("AskUserQuestion"),
+        Some("PermissionDenied") => true,
+        _ => false,
+    }
+}
+
+/// `parse_claude` drops this of a subagent, which may use many tools: not worth a look at all processes.
+fn unwanted(input: &Value) -> bool {
+    bare(input) && input.get("agent_id").and_then(Value::as_str).is_some_and(|id| !id.is_empty())
+}
+
 /// The part of a Claude Code hook's input that the app may know. What a tool is given only where an
-/// answer has to be told from others: not when it starts, unless it is a question.
+/// answer has to be told from others.
 fn claude_report(input: &Value) -> Value {
-    let is = |key: &str, value: &str| input.get(key).and_then(Value::as_str) == Some(value);
-    let starts = is("hook_event_name", "PreToolUse") && !is("tool_name", "AskUserQuestion");
-    let fields = CLAUDE_FIELDS.iter().filter(|key| !starts || **key != "tool_input");
+    let bare = bare(input);
+    let fields = CLAUDE_FIELDS.iter().filter(|key| !bare || **key != "tool_input");
     let fields = fields.filter_map(|key| Some(((*key).to_owned(), input.get(*key)?.clone())));
     Value::Object(fields.collect())
 }
@@ -297,7 +311,7 @@ pub fn starter() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::event::{parse_agy, Kind};
+    use crate::event::{parse_agy, parse_claude, Kind};
     use std::net::TcpListener;
 
     /// A `Stop` with everything agy sends.
@@ -357,19 +371,41 @@ mod tests {
 
     #[test]
     fn what_a_starting_tool_is_given_is_not_passed_on() {
-        let input = json!({
-            "hook_event_name": "PreToolUse", "session_id": "s", "cwd": r"C:\x\proje", "tool_name": "Bash",
-            "tool_input": { "command": "gizli" }, "tool_use_id": "toolu_1", "agent_id": "a1",
-        });
-        assert_eq!(claude_report(&input), json!({
-            "hook_event_name": "PreToolUse", "session_id": "s", "cwd": r"C:\x\proje", "tool_name": "Bash",
-            "tool_use_id": "toolu_1", "agent_id": "a1",
-        }));
+        for event in ["PreToolUse", "PermissionDenied"] {
+            let input = json!({
+                "hook_event_name": event, "session_id": "s", "cwd": r"C:\x\proje", "tool_name": "Bash",
+                "tool_input": { "command": "gizli" }, "tool_use_id": "toolu_1", "agent_id": "a1",
+                "reason": "gizli",
+            });
+            assert_eq!(claude_report(&input), json!({
+                "hook_event_name": event, "session_id": "s", "cwd": r"C:\x\proje", "tool_name": "Bash",
+                "tool_use_id": "toolu_1", "agent_id": "a1",
+            }));
+        }
+    }
+
+    #[test]
+    fn only_what_the_app_would_drop_is_unwanted() {
+        for event in [
+            "PreToolUse", "PermissionDenied", "PostToolUse", "PostToolUseFailure", "PermissionRequest",
+            "SubagentStart", "SubagentStop", "Stop",
+        ] {
+            for tool in ["Bash", "AskUserQuestion"] {
+                for agent in [Value::Null, json!(""), json!(7), json!("a1")] {
+                    let input = json!({
+                        "hook_event_name": event, "session_id": "s", "tool_name": tool, "agent_id": agent,
+                    });
+                    let told = parse_claude(claude_report(&input).to_string().as_bytes()).is_some();
+                    let tools = matches!(event, "PreToolUse" | "PermissionDenied");
+                    assert_eq!(unwanted(&input), tools && !told, "{input}");
+                }
+            }
+        }
     }
 
     #[test]
     fn nothing_that_an_event_needs_is_left_out() {
-        use crate::event::{fixtures::*, parse_claude};
+        use crate::event::fixtures::*;
         for body in [
             PROMPT, STOP, STOP_BACKGROUND, PERMISSION_WRITE, PERMISSION_QUESTION, PRE_QUESTION,
             POST_WRITE, POST_QUESTION, INTERRUPT_DENIED, INTERRUPT_STOP, STOP_FAILURE, POST_FAILURE,

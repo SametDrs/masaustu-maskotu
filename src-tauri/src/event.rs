@@ -60,8 +60,12 @@ pub fn parse_claude(body: &[u8]) -> Option<Event> {
             Kind::Waiting { tool: tool()?, input: input() }
         }
         // The little ones stand for what subagents do.
-        "PreToolUse" if agent_id().is_some() => return None,
-        "PreToolUse" => Kind::Tool { tool: tool().filter(|name| !name.is_empty())?, id: use_id(), running: true },
+        "PreToolUse" | "PermissionDenied" if agent_id().is_some() => return None,
+        // Auto mode denies a tool after it was told to start, and no other event tells its end.
+        event @ ("PreToolUse" | "PermissionDenied") => {
+            let tool = tool().filter(|name| !name.is_empty())?;
+            Kind::Tool { tool, id: use_id(), running: event == "PreToolUse" }
+        }
         "PostToolUse" | "PostToolUseFailure" => {
             Kind::ToolDone { tool: tool()?, input: input(), id: use_id(), helper: agent_id().is_some() }
         }
@@ -234,6 +238,11 @@ mod tests {
         }
         // What a subagent uses is not what the session does, but its question is one.
         assert_eq!(kind("PreToolUse", json!({ "agent_id": "a1" })), None);
+        // A denied tool has ended.
+        let denied = kind("PermissionDenied", json!({ "agent_id": "", "reason": "gizli" }));
+        assert_eq!(denied, Some(Kind::Tool { tool: "Bash".into(), id, running: false }));
+        assert_eq!(kind("PermissionDenied", json!({ "agent_id": "a1" })), None);
+        assert_eq!(kind("PermissionDenied", json!({ "tool_name": "" })), None);
         let question = kind("PreToolUse", json!({ "agent_id": "a1", "tool_name": "AskUserQuestion" }));
         assert!(matches!(question, Some(Kind::Waiting { .. })));
         for bad in [json!(null), json!("")] {

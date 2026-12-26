@@ -75,6 +75,12 @@ Deneme kodu bu commit'teki `src-tauri/src/spike.rs` dosyasındadır; 5. görev �
 - Denenmeyenler: Claude masaüstü ve agy ile kapanış.
 - Elle deneme, `0.4.0-samet-deneme-2` kurulumuyla: Samet "yavrular çıktı, hepsi çalışıyor" dedi. Sorulanlar: yeni oturumda açılma, terminal kapanınca kapanma, **Çık** sonrası hook hatası olmaması, iki alt ajanla iki yavru. Maddeler tek tek raporlanmadı.
 
+## 0.7.0: araç hook'ları (2026-12-26, Claude Code CLI 2.1.358, `claude -p`)
+Geçici ayar dosyası ve olayları yazan bir betikle denendi; uygulamanın kendisi kullanılmadı.
+
+- `^(?!AskUserQuestion$).*` eşleyicisi `Bash`, `Read`, `Edit` ve bir MCP aracında çalıştı, `AskUserQuestion` için çalışmadı.
+- Auto modda reddedilen `Bash` için `PreToolUse`, 3 saniye sonra aynı `tool_use_id` ile `PermissionDenied` geldi; `PostToolUse` ve `PostToolUseFailure` gelmedi. `async: true` ile de çalıştı.
+
 ## 0.5.0: fırlatma, yan ekran, replikler (2026-12-26)
 Geliştirme derlemesinin ayrı kimlikli bir kopyasında, yan yana iki eşit ekranda (ölçek 1), betikle oynatılan fareyle denendi. Samet elle denemedi.
 

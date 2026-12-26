@@ -12,26 +12,27 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
-/// The events the app listens to, each with its matcher. Of the tools that start, only a question
-/// makes Claude Code wait for us: `TOOLS` is for all others.
-const EVENTS: [(&str, Option<&str>); 11] = [
-    ("UserPromptSubmit", None),
-    ("PermissionRequest", None),
-    ("PreToolUse", Some("AskUserQuestion")),
-    ("PostToolUse", None),
-    ("PostToolUseFailure", None),
-    ("Stop", None),
-    ("StopFailure", None),
-    ("Interrupt", None),
-    ("SessionEnd", None),
-    ("SubagentStart", None),
-    ("SubagentStop", None),
+/// The events the app listens to, each with its matcher and whether it is told in the background, so
+/// that Claude Code does not wait for us. Of the tools that start, only a question is waited for: all
+/// others have a hook of their own under the same event. Claude Code reads a matcher with such
+/// characters as a JavaScript expression.
+const EVENTS: [(&str, Option<&str>, bool); 13] = [
+    ("UserPromptSubmit", None, false),
+    ("PermissionRequest", None, false),
+    (TOOL_STARTS, Some(QUESTION), false),
+    (TOOL_STARTS, Some("^(?!AskUserQuestion$).*"), true),
+    ("PostToolUse", None, false),
+    ("PostToolUseFailure", None, false),
+    ("PermissionDenied", None, true),
+    ("Stop", None, false),
+    ("StopFailure", None, false),
+    ("Interrupt", None, false),
+    ("SessionEnd", None, false),
+    ("SubagentStart", None, false),
+    ("SubagentStop", None, false),
 ];
-
-/// Every tool that starts, told in the background so that none has to wait. Its hook is known by being
-/// `async`. A question is not among them: it has a hook of its own under the same event. Claude Code
-/// reads a matcher with such characters as a JavaScript expression.
-const TOOLS: (&str, &str) = ("PreToolUse", "^(?!AskUserQuestion$).*");
+const TOOL_STARTS: &str = "PreToolUse";
+const QUESTION: &str = "AskUserQuestion";
 
 /// A command of its own for this event starts the app.
 const START: &str = "SessionStart";
@@ -107,8 +108,12 @@ fn is_command(hook: &Value, exe: &Path, arg: &str) -> bool {
         && args.is_some_and(|args| args.iter().any(|one| one == arg))
 }
 
-fn is_async(hook: &Value) -> bool {
-    hook.get("async") == Some(&Value::Bool(true))
+/// Whether a hook with this matcher hears of questions, as far as that can be told without running the
+/// expression: it names them other than to leave them out, or takes everything.
+fn asks(matcher: Option<&str>) -> bool {
+    matcher.is_none_or(|matcher| {
+        matches!(matcher, "" | "*" | ".*") || matcher.contains(QUESTION) && !matcher.contains("(?!")
+    })
 }
 
 fn is_ours(hook: &Value, exe: &Path) -> bool {
@@ -147,7 +152,7 @@ pub(crate) fn rewrite(
 fn check(root: &Map<String, Value>) -> Result<(), String> {
     let Some(hooks) = root.get("hooks") else { return Ok(()) };
     let hooks = hooks.as_object().ok_or("\"hooks\" bir nesne değil.")?;
-    let mut events = EVENTS.iter().map(|(event, _)| *event).chain([START]);
+    let mut events = EVENTS.iter().map(|(event, ..)| *event).chain([START]);
     match events.find(|event| hooks.get(*event).is_some_and(|v| !v.is_array())) {
         Some(event) => Err(format!("\"hooks.{event}\" bir liste değil.")),
         None => Ok(()),
@@ -160,38 +165,47 @@ fn add(root: &mut Map<String, Value>, exe: &Path) -> Result<(), String> {
     let hooks = hooks.as_object_mut().ok_or("\"hooks\" bir nesne değil.")?;
     let command = exe.to_str().ok_or("Uygulamanın yolu okunamadı.")?;
     let ours = |arg: &str| json!({ "type": "command", "command": command, "args": [arg], "timeout": 5 });
-    for (event, matcher) in EVENTS {
-        // Two of ours are under that event, and one does not stand for the other.
-        let other = |hook: &Value| event == TOOLS.0 && is_async(hook);
-        let known = |hook: &Value| is_old(hook) || is_command(hook, exe, CLAUDE_ARG) && !other(hook);
-        put(hooks, event, matcher, ours(CLAUDE_ARG), known)?;
+    for (event, matcher, background) in EVENTS {
+        let mut hook = ours(CLAUDE_ARG);
+        if background {
+            hook["async"] = true.into();
+        }
+        put(hooks, event, matcher, hook, |at, hook| {
+            // Two of ours are under that event, and one does not stand for the other.
+            let same = event != TOOL_STARTS || asks(at) == asks(matcher);
+            same && (is_old(hook) || is_command(hook, exe, CLAUDE_ARG))
+        })?;
     }
-    let mut tool = ours(CLAUDE_ARG);
-    tool["async"] = true.into();
-    put(hooks, TOOLS.0, Some(TOOLS.1), tool, |hook| is_command(hook, exe, CLAUDE_ARG) && is_async(hook))?;
-    put(hooks, START, Some("startup|resume"), ours(START_ARG), |hook| is_command(hook, exe, START_ARG))
+    put(hooks, START, Some("startup|resume"), ours(START_ARG), |_, hook| is_command(hook, exe, START_ARG))
 }
 
-/// Adds `ours` in a group of its own, unless there is a hook that is `known` to be it. That one only
-/// gets the path of the app, or is replaced where it is if it is an `http` one.
+/// Adds `ours` in a group of its own, unless there is a hook that is `known` to be it, by the matcher
+/// it is under and by itself. That one is replaced where it is if it is an `http` one. Otherwise it only
+/// gets the path of the app, and is put in the background if `ours` is.
 fn put(
     hooks: &mut Map<String, Value>,
     event: &str,
     matcher: Option<&str>,
     ours: Value,
-    known: impl Fn(&Value) -> bool,
+    known: impl Fn(Option<&str>, &Value) -> bool,
 ) -> Result<(), String> {
     let groups = hooks.entry(event).or_insert_with(|| json!([]));
     let groups = groups.as_array_mut().ok_or("Hook listesi bir liste değil.")?;
-    let lists = groups.iter_mut().filter_map(|group| group.get_mut("hooks")?.as_array_mut());
     let mut present = false;
-    for hook in lists.flatten().filter(|hook| known(hook)) {
-        if is_old(hook) {
-            *hook = ours.clone();
-        } else {
-            hook["command"] = ours["command"].clone();
+    for group in groups.iter_mut() {
+        let at = group.get("matcher").and_then(Value::as_str).map(str::to_owned);
+        let Some(list) = group.get_mut("hooks").and_then(Value::as_array_mut) else { continue };
+        for hook in list.iter_mut().filter(|hook| known(at.as_deref(), hook)) {
+            if is_old(hook) {
+                *hook = ours.clone();
+            } else {
+                hook["command"] = ours["command"].clone();
+                if let Some(background) = ours.get("async") {
+                    hook["async"] = background.clone();
+                }
+            }
+            present = true;
         }
-        present = true;
     }
     if !present {
         let mut group = Map::new();
@@ -502,10 +516,12 @@ mod tests {
         for event in SUBAGENT {
             hooks.insert(event.into(), json!([{}]));
         }
+        hooks.insert("PermissionDenied".into(), json!([{}]));
         for groups in hooks.values_mut() {
             groups[0]["hooks"] = json!([event_hook(command)]);
         }
         hooks["PreToolUse"].as_array_mut().unwrap().push(tools_group(command));
+        hooks["PermissionDenied"][0]["hooks"][0]["async"] = true.into();
         hooks.insert("SessionStart".into(), json!([start_group(command)]));
         settings
     }
@@ -602,7 +618,7 @@ mod tests {
         // The app was moved.
         assert_eq!(status(&all, Path::new(MOVED)), Ok(Hooks::Partial));
         // Any one of the hooks is gone, or only one is there.
-        for event in EVENTS.iter().map(|(event, _)| *event).chain([START]) {
+        for event in EVENTS.iter().map(|(event, ..)| *event).chain([START]) {
             let mut some = working();
             let one = some["hooks"].as_object_mut().unwrap().shift_remove(event).unwrap();
             assert_eq!(ours(&some.to_string()), Ok(Hooks::Partial), "{event}");
@@ -679,6 +695,63 @@ mod tests {
     }
 
     #[test]
+    fn the_two_hooks_are_told_apart_by_what_they_match() {
+        let group = |matcher: Value, background: Value| {
+            let mut hook = event_hook(EXE);
+            hook["async"] = background;
+            json!({ "matcher": matcher, "hooks": [hook] })
+        };
+        let added = |groups: Value| {
+            let mut settings = working();
+            settings["hooks"]["PreToolUse"] = groups;
+            let after = add_ours(&settings.to_string()).unwrap();
+            assert_eq!(status(&after, Path::new(EXE)), Ok(Hooks::Installed));
+            assert_eq!(add_ours(&after).unwrap(), after);
+            assert_eq!(remove_ours(&after).unwrap(), "{}");
+            parse(&after)["hooks"]["PreToolUse"].clone()
+        };
+        let (question, tools) = (question_group(EXE), tools_group(EXE));
+        // A question's hook that the user has put in the background is not that of the tools.
+        for matcher in ["AskUserQuestion", "ExitPlanMode|AskUserQuestion", "^AskUserQuestion$", "*", ""] {
+            let edited = group(json!(matcher), json!(true));
+            assert_eq!(added(json!([edited])), json!([edited, tools]));
+            assert_eq!(added(json!([edited, tools])), json!([edited, tools]));
+        }
+        // Without a matcher it hears of everything.
+        let mut all = group(json!(null), json!(false));
+        all.as_object_mut().unwrap().shift_remove("matcher");
+        assert_eq!(added(json!([all])), json!([all, tools]));
+        // That of the tools no longer in the background is no question's, and must not make Claude wait.
+        for matcher in ["^(?!AskUserQuestion$).*", "^(?!(AskUserQuestion|Read)$).*", "Bash|Edit"] {
+            let (sync, right) = (group(json!(matcher), json!(false)), group(json!(matcher), json!(true)));
+            let mut settings = working();
+            settings["hooks"]["PreToolUse"] = json!([question, sync]);
+            assert_eq!(status(&settings.to_string(), Path::new(EXE)), Ok(Hooks::Partial));
+            assert_eq!(added(json!([question, sync])), json!([question, right]));
+            assert_eq!(added(json!([sync])), json!([right, question]));
+        }
+    }
+
+    #[test]
+    fn a_denial_is_heard_of_in_the_background() {
+        let new = working()["hooks"]["PermissionDenied"].clone();
+        let mut hook = event_hook(EXE);
+        hook["async"] = true.into();
+        assert_eq!(new, json!([{ "hooks": [hook] }]));
+        let foreign = json!({ "matcher": "Bash", "hooks": [{ "type": "command", "command": "echo" }] });
+        let before = json!({ "hooks": { "PermissionDenied": [foreign] } });
+        let before = serde_json::to_string_pretty(&before).unwrap();
+        let after = add_ours(&before).unwrap();
+        assert_eq!(parse(&after)["hooks"]["PermissionDenied"], json!([foreign, new[0]]));
+        assert_eq!(remove_ours(&after).unwrap(), before);
+        // One that Claude waits for is put right.
+        let mut slow = working();
+        slow["hooks"]["PermissionDenied"][0]["hooks"][0].as_object_mut().unwrap().shift_remove("async");
+        assert_eq!(status(&slow.to_string(), Path::new(EXE)), Ok(Hooks::Partial));
+        assert_eq!(parse(&add_ours(&slow.to_string()).unwrap()), working());
+    }
+
+    #[test]
     fn other_hooks_for_tools_are_kept() {
         let echo = json!({ "type": "command", "command": "echo", "async": true });
         let foreign = json!([
@@ -699,7 +772,7 @@ mod tests {
         shared["hooks"]["PreToolUse"][3]["hooks"].as_array_mut().unwrap().push(echo.clone());
         let left = parse(&remove_ours(&shared.to_string()).unwrap());
         let mut expected = foreign;
-        expected.as_array_mut().unwrap().push(json!({ "matcher": TOOLS.1, "hooks": [echo] }));
+        expected.as_array_mut().unwrap().push(json!({ "matcher": "^(?!AskUserQuestion$).*", "hooks": [echo] }));
         assert_eq!(left["hooks"]["PreToolUse"], expected);
     }
 

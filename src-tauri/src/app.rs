@@ -16,7 +16,7 @@ use crate::server::{self, Heard};
 use crate::settings::{Settings, Store};
 use crate::state::{Listed, Mood, Running, Stage, State, View, Worked};
 use crate::surroundings;
-use crate::tab::{self, Goal, Pane};
+use crate::tab::{self, Brought, Goal, Pane};
 use crate::tool::Job;
 use crate::update;
 use crate::window::{self, Life};
@@ -400,6 +400,8 @@ struct Terminal {
     window: Option<isize>,
     /// Where Warp shows it, if it said so. Only in memory.
     pane: Option<Pane>,
+    /// The user has been told to look for its tab, and knows by now that it is not opened.
+    told: bool,
     /// The foreground window when the last prompt was submitted, or 0.
     front: isize,
     /// When the last lookup was asked for.
@@ -1158,14 +1160,41 @@ impl<D: Desktop> Engine<D> {
         self.goal.take()
     }
 
-    /// What to say when the window of the session came forward, but perhaps not its tab. Nothing over
-    /// an alert, or while muted.
-    pub fn look(&self, session: &str, now: Instant) -> Option<String> {
+    /// The terminal the goal was made for, unless the session went on in another process.
+    fn reached(&mut self, goal: &Goal) -> Option<&mut Terminal> {
+        let same = |t: &&mut Terminal| t.pid == goal.pid && t.created == goal.created;
+        self.terminals.get_mut(&goal.session).filter(same)
+    }
+
+    /// The tab of the session turned out to be in the window `found`, and not in `guess`, which
+    /// `clicked` or `shortcut` returned. Not to be called after a newer choice.
+    pub fn found(&mut self, goal: &Goal, guess: isize, found: isize) {
+        if guess == found || !self.desktop.alive(found) {
+            return;
+        }
+        let Some(terminal) = self.reached(goal) else { return };
+        terminal.window = Some(found);
+        // The user was taken there, unless that is where the way back leads.
+        if let Some(way) = self.way_back.as_mut().filter(|way| way.to.last() == Some(&guess)) {
+            if way.window == found {
+                self.way_back = None;
+            } else {
+                way.to.push(found);
+            }
+        }
+    }
+
+    /// What to say when the window of the session came forward, but perhaps not its tab. Once for each
+    /// process. Nothing over an alert, or while muted.
+    pub fn look(&mut self, goal: &Goal, now: Instant) -> Option<String> {
         let busy = self.view.stage != Stage::Calm || self.demo.is_some() || self.locked.is_some();
         if busy || self.muted() {
             return None;
         }
-        let row = self.state.list(now).into_iter().find(|row| row.session == session)?;
+        let row = self.state.list(now).into_iter().find(|row| row.session == goal.session)?;
+        if std::mem::replace(&mut self.reached(goal)?.told, true) {
+            return None;
+        }
         Some(match absence::short(&row.project) {
             name if name.is_empty() => "Oturumun sekmesine bak".into(),
             name => format!("{name} sekmesine bak"),
@@ -1447,8 +1476,8 @@ enum Message {
     /// The hint was clicked.
     Met,
     Clicked(String),
-    /// The window of that session is in front, and the user has to look for the tab.
-    Look(String),
+    /// How it went with the tab of a session, whose window was thought to be this one, at that turn.
+    Brought(Goal, isize, u64, Brought),
     /// The bell of that session was clicked on the card.
     Bell(String),
     /// The summary was read.
@@ -1729,8 +1758,11 @@ fn bring(target: Option<isize>, goal: Option<Goal>, engine: &Sender<Message>) {
     // Restoring a hung window can block, and so can its tabs.
     std::thread::spawn(move || match goal {
         None => drop(window::focus(target)),
-        Some(goal) if tab::bring(target, &goal, turn) => drop(engine.send(Message::Look(goal.session))),
-        Some(_) => {}
+        Some(goal) => {
+            if let Some(brought) = tab::bring(target, &goal, turn) {
+                let _ = engine.send(Message::Brought(goal, target, turn, brought));
+            }
+        }
     });
 }
 
@@ -1874,13 +1906,19 @@ fn run_engine(overlay: Overlay, tray: Tray, rx: Receiver<Message>, tx: Sender<Me
                 bring(engine.clicked(&session, Instant::now()), engine.goal(), &tx);
                 due = Instant::now();
             }
-            Ok(Message::Look(session)) => {
-                if let Some(text) = engine.look(&session, Instant::now()) {
+            Ok(Message::Brought(goal, guess, turn, brought)) if tab::latest(turn) => {
+                if let Some(found) = brought.window {
+                    engine.found(&goal, guess, found);
+                }
+                let text = brought.look.then(|| engine.look(&goal, Instant::now())).flatten();
+                if let Some(text) = text {
                     let page = overlay.window.clone();
                     // Posted like the views, so it comes after that of the click.
                     let _ = app.run_on_main_thread(move || drop(page.emit("look", text)));
                 }
             }
+            // The user has gone on.
+            Ok(Message::Brought(..)) => {}
             Ok(Message::Bell(session)) => {
                 engine.bell(&session, Instant::now());
                 due = Instant::now();
@@ -3141,34 +3179,112 @@ mod tests {
         assert!(e.goal().is_none());
     }
 
+    fn goal(session: &str, pid: u32) -> Goal {
+        Goal { session: session.into(), pid, created: Some(1), pane: None }
+    }
+
     #[test]
     fn the_tab_to_look_for_is_named_only_while_nothing_else_is_up() {
         let t = Instant::now();
         let (mut e, _) = engine(&[("a", 1, 10), ("b", 2, 20)], t);
+        let (a, b) = (goal("a", 1), goal("b", 2));
         e.ready();
         e.tick(t);
         e.clicked("a", t);
         e.tick(t);
-        assert_eq!(e.look("a", t), None); // the alert of the other one
+        assert_eq!(e.look(&a, t), None); // the alert of the other one
         e.clicked("b", t);
-        assert_eq!(e.look("b", t), None); // the page still shows it
+        assert_eq!(e.look(&b, t), None); // the page still shows it
         e.tick(t);
-        assert_eq!(e.look("b", t).as_deref(), Some("p sekmesine bak"));
-        assert_eq!(e.look("c", t), None);
         e.demo(t);
-        assert_eq!(e.look("b", t), None);
+        assert_eq!(e.look(&b, t), None);
         e.clicked("b", t);
         e.mute(Some(ms(1000)), t);
-        assert_eq!(e.look("b", t), None);
+        assert_eq!(e.look(&b, t), None);
         e.mute(None, t);
         e.lock(true, t);
-        assert_eq!(e.look("b", t), None);
+        assert_eq!(e.look(&b, t), None);
         e.lock(false, t);
+        assert_eq!(e.look(&goal("c", 1), t), None);
+        // None of these counted as told.
+        assert_eq!(e.look(&b, t).as_deref(), Some("p sekmesine bak"));
         for (project, text) in [("", "Oturumun sekmesine bak".to_owned()), (&"ş".repeat(99), format!("{}… sekmesine bak", "ş".repeat(23)))] {
             e.event(Event { project: project.into(), ..event("n", Kind::Working) }, Some(3), t);
             e.tick(t);
-            assert_eq!(e.look("n", t), Some(text));
+            assert_eq!(e.look(&goal("n", 3), t), Some(text));
             e.event(event("n", Kind::Closed), Some(3), t);
+        }
+    }
+
+    #[test]
+    fn each_process_is_told_once_to_look_for_its_tab() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[("a", 1, 10), ("b", 2, 10)], t);
+        e.ready();
+        e.clicked("a", t);
+        e.clicked("b", t);
+        e.tick(t);
+        assert!(e.look(&goal("a", 1), t).is_some());
+        assert!(e.look(&goal("a", 1), t).is_none());
+        assert!(e.look(&goal("b", 2), t).is_some());
+        // Resumed in another process, and what was meant for the old one comes too late.
+        e.event(event("a", Kind::Working), Some(3), t);
+        e.tick(t);
+        assert!(e.look(&goal("a", 1), t).is_none());
+        assert!(e.look(&goal("a", 3), t).is_some());
+        assert!(e.look(&goal("a", 3), t).is_none());
+    }
+
+    #[test]
+    fn the_window_that_really_holds_the_tab_takes_the_place_of_the_guess() {
+        let t = Instant::now();
+        let start = || {
+            let (mut e, fake) = engine(&[("a", 1, 10)], t);
+            fake.owners.borrow_mut().extend([(50, 5), (10, 6), (20, 6)]);
+            fake.front.set(50);
+            e.ready();
+            e.tick(t);
+            assert_eq!(e.clicked("a", t), Some(10));
+            (e, fake)
+        };
+        let to = |e: &Engine<Fake>| e.way_back.as_ref().map(|way| way.to.clone());
+        let (mut e, fake) = start();
+        e.found(&goal("a", 1), 10, 20);
+        assert_eq!((e.terminals["a"].window, to(&e)), (Some(20), Some(vec![10, 20])));
+        // On to the next session from there, the way back still leads to where it began.
+        fake.front.set(20);
+        e.tick(t);
+        e.event(event("b", waiting()), Some(2), t);
+        found(&mut e, "b", Some(30));
+        assert_eq!(e.clicked("b", t), Some(30));
+        assert_eq!(e.way_back.as_ref().map(|way| way.window), Some(50));
+        // The guess was right, the window is gone, or the session went on elsewhere.
+        let (mut e, fake) = start();
+        fake.dead.borrow_mut().push(21);
+        for (goal, found) in [(goal("a", 1), 10), (goal("a", 1), 21), (goal("a", 9), 20), (goal("c", 1), 20)] {
+            e.found(&goal, 10, found);
+            assert_eq!((e.terminals["a"].window, to(&e)), (Some(10), Some(vec![10])));
+        }
+        // The user was there all along.
+        e.found(&goal("a", 1), 10, 50);
+        assert_eq!((e.terminals["a"].window, to(&e)), (Some(50), None));
+    }
+
+    #[test]
+    fn a_wrong_guess_about_the_window_does_not_let_the_video_go_on() {
+        let t = Instant::now();
+        for (told, resumes) in [(true, 0), (false, 1)] {
+            let (mut e, fake) = paused(1, t);
+            // The user was in the other window of the terminal, where the session really is.
+            fake.owners.borrow_mut().insert(20, 1);
+            fake.front.set(20);
+            e.tick(t + ms(500));
+            assert_eq!(e.clicked("a", t + ms(1000)), Some(10));
+            if told {
+                e.found(&goal("a", 1), 10, 20);
+            }
+            let videos = (0..40).flat_map(|i| e.tick(t + ms(1000 + 250 * i)).video);
+            assert_eq!(videos.filter(|action| *action == Action::ResumeVideo).count(), resumes);
         }
     }
 

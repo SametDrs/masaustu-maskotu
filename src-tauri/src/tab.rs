@@ -4,29 +4,34 @@
 //! Windows Terminal does not say which tab a process runs in. So a helper, this program with
 //! `--sekme`, joins the console of the session, gives it a title that nobody else has and looks for the
 //! tab that shows it. The old title is back within a moment. That is work for a process of its own,
-//! because Ctrl+C and the closing of a console end every process that has joined it. Warp tells each of
+//! because Ctrl+C and the closing of a console end every process that has joined it. It is never killed,
+//! or the title could stay: it ends by itself, and touches nothing once nobody waits for it. Warp tells each of
 //! its shells an address for it, which `relay.rs` passes on.
 
 use crate::relay;
 use crate::window::{self, Life};
 use std::ffi::{c_void, OsStr, OsString};
 use std::os::windows::process::CommandExt;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use windows::core::{w, BOOL, GUID, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{GetLastError, SetLastError, ERROR_SUCCESS, HWND};
+use windows::Win32::Foundation::{
+    GetLastError, SetLastError, ERROR_SUCCESS, HANDLE, HWND, WAIT_ABANDONED, WAIT_OBJECT_0,
+};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
     COINIT_DISABLE_OLE1DDE, COINIT_MULTITHREADED,
 };
 use windows::Win32::System::Console::{
-    AttachConsole, FreeConsole, GetConsoleTitleW, SetConsoleCtrlHandler, SetConsoleTitleW,
+    AttachConsole, FreeConsole, GetConsoleTitleW, GetStdHandle, SetConsoleCtrlHandler,
+    SetConsoleTitleW, STD_INPUT_HANDLE,
 };
+use windows::Win32::System::Pipes::PeekNamedPipe;
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, TerminateProcess, CREATE_NO_WINDOW,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    CreateMutexW, GetCurrentProcess, OpenProcess, TerminateProcess, WaitForSingleObject,
+    CREATE_NO_WINDOW, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationCondition,
@@ -51,18 +56,22 @@ const PREPARE: Duration = Duration::from_millis(500);
 const WORK: Duration = Duration::from_millis(700);
 /// The helper ends then, even if the console does not answer.
 const LIFETIME: Duration = Duration::from_millis(1500);
-/// How long the app waits for it.
+/// How long the app waits for it. It may only just be starting then.
 const PATIENCE: Duration = Duration::from_millis(1700);
-/// How the title begins that the helper gives.
+/// Held by the one helper at work, whoever started it.
+const ALONE: PCWSTR = w!("Local\\masaustu-yaratigi-sekme");
+/// How the title begins that the helper gives. A GUID of `GUID_CHARS` follows.
 const TITLE: &str = "yaratik-";
+const GUID_CHARS: usize = 36;
 /// The longest title a console can have.
 const TITLE_LIMIT: usize = 32 * 1024;
 
 const WINDOWS_TERMINAL: &str = "WindowsTerminal.exe";
+const WINDOWS_TERMINAL_CLASS: &str = "CASCADIA_HOSTING_WINDOW_CLASS";
 const WARP: &str = "warp.exe";
-/// Terminals with tabs that cannot be chosen from outside.
-const TABBED: [&str; 6] =
-    ["Code.exe", "Code - Insiders.exe", "Cursor.exe", "wezterm-gui.exe", "Tabby.exe", "Hyper.exe"];
+/// Terminals with tabs that cannot be chosen from outside. Not the editors: their window is that of the
+/// project, which is answer enough.
+const TABBED: [&str; 3] = ["wezterm-gui.exe", "Tabby.exe", "Hyper.exe"];
 
 const PANE_VARIABLE: &str = "WARP_FOCUS_URL";
 const PANE_START: &str = "warp://session/";
@@ -142,14 +151,24 @@ pub fn turn() -> u64 {
     TURN.fetch_add(1, SeqCst) + 1
 }
 
-fn latest(turn: u64) -> bool {
+/// Whether nothing was chosen since.
+pub fn latest(turn: u64) -> bool {
     TURN.load(SeqCst) == turn
 }
 
-/// Brings the window of a session forward and its tab with it. `true` if the user still has to look for
-/// the tab. Can take more than a second, but the window only waits for that if Windows Terminal has
+/// How it went with the tab.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Brought {
+    /// The user still has to look for it.
+    pub look: bool,
+    /// The window it is in, if that is certain now.
+    pub window: Option<isize>,
+}
+
+/// Brings the window of a session forward and its tab with it. `None` if the user has chosen something
+/// else meanwhile. Can take more than a second, but the window only waits for that if Windows Terminal has
 /// several: then it is not certain before which one it is.
-pub fn bring(window: isize, goal: &Goal, turn: u64) -> bool {
+pub fn bring(window: isize, goal: &Goal, turn: u64) -> Option<Brought> {
     let owner = window::owner(window);
     let exe = window::exe(owner).unwrap_or_default();
     let several = exe.eq_ignore_ascii_case(WINDOWS_TERMINAL) && window::windows_of(owner).len() != 1;
@@ -169,12 +188,12 @@ pub fn bring(window: isize, goal: &Goal, turn: u64) -> bool {
         _ => (true, None),
     };
     if !latest(turn) {
-        return false;
+        return None;
     }
     if several {
         window::focus(found.unwrap_or(window));
     }
-    look
+    Some(Brought { look, window: found })
 }
 
 /// Opens the address. Only for one from a session that runs in Warp.
@@ -201,12 +220,8 @@ fn open(pane: &Pane) -> bool {
     }
 }
 
-/// Two helpers would take each other's title for the old one.
-static HELPER: Mutex<()> = Mutex::new(());
-
-/// The window whose tab is the right one now.
+/// The window whose tab is the right one now. Does not wait on once something else was chosen.
 fn ask_helper(job: Job, turn: u64) -> Option<isize> {
-    let _alone = HELPER.lock().unwrap_or_else(PoisonError::into_inner);
     if !latest(turn) {
         return None;
     }
@@ -214,27 +229,28 @@ fn ask_helper(job: Job, turn: u64) -> Option<isize> {
     let mut helper = Command::new(&exe)
         .args(job.args())
         .current_dir(exe.parent()?)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped()) // closed as soon as nobody waits any more, see `awaited`
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW.0)
         .spawn()
         .ok()?;
-    let start = Instant::now();
-    let status = loop {
-        match helper.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if start.elapsed() < PATIENCE => std::thread::sleep(LOOK_AGAIN / 2),
-            _ => {
-                let _ = helper.kill();
-                let _ = helper.wait();
-                return None;
-            }
-        }
-    };
     // A crash has a code too, but that is no window of the terminal.
-    let window = status.code()? as isize;
+    let window = answer(&mut helper, PATIENCE, || latest(turn))? as isize;
     (window != 0 && window::owner(window) == job.terminal).then_some(window)
+}
+
+/// The code the helper ends with, if it does in time and for as long as it is `wanted`. Otherwise it goes
+/// on, as it may have to put a title back.
+fn answer(helper: &mut Child, time: Duration, wanted: impl Fn() -> bool) -> Option<i32> {
+    let start = Instant::now();
+    loop {
+        match helper.try_wait() {
+            Ok(Some(status)) => return status.code(),
+            Ok(None) if wanted() && start.elapsed() < time => std::thread::sleep(LOOK_AGAIN / 2),
+            _ => return None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -270,13 +286,15 @@ fn digits(text: &OsStr) -> Option<u64> {
 /// The helper. Ends with the handle of the window whose tab is the right one now, or 0. Says nothing.
 pub fn help(args: impl IntoIterator<Item = OsString>) -> ! {
     let start = Instant::now();
+    // SAFETY: no preconditions. Asked before joining a console, which can change it.
+    let input = unsafe { GetStdHandle(STD_INPUT_HANDLE) }.map_or(0, |handle| handle.0 as isize);
     // It would print into the console of the session.
     std::panic::set_hook(Box::new(|_| {}));
     std::thread::spawn(|| {
         std::thread::sleep(LIFETIME);
         end(0);
     });
-    let window = Job::parse(args).and_then(|job| find_tab(job, start));
+    let window = Job::parse(args).and_then(|job| find_tab(job, start, move || awaited(input)));
     // A handle has 32 bits that count.
     end(window.unwrap_or(0) as u32)
 }
@@ -290,7 +308,24 @@ fn end(code: u32) -> ! {
     std::process::exit(0)
 }
 
-fn find_tab(job: Job, start: Instant) -> Option<isize> {
+/// Whether the app still waits for the answer: it holds the other end of our input, and never writes.
+fn awaited(input: isize) -> bool {
+    // SAFETY: only asks. Anything but an open pipe gives an error.
+    unsafe { PeekNamedPipe(HANDLE(input as *mut c_void), None, 0, None, None, None) }.is_ok()
+}
+
+/// Waits until no other helper is at work. Then this one is, until it ends: the handle stays open.
+/// Whoever waits for its end can be sure that nothing of it comes later.
+fn alone(time: Duration) -> bool {
+    // SAFETY: the name is a terminated constant, and the handle is valid.
+    unsafe {
+        CreateMutexW(None, false, ALONE).is_ok_and(|mutex| {
+            matches!(WaitForSingleObject(mutex, time.as_millis() as u32), WAIT_OBJECT_0 | WAIT_ABANDONED)
+        })
+    }
+}
+
+fn find_tab(job: Job, start: Instant, wanted: impl Fn() -> bool + Send + 'static) -> Option<isize> {
     // SAFETY: the handle is never used. While it is open, and that is as long as the helper runs, the id
     // cannot go to another process.
     let _same = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, job.pid) }.ok()?;
@@ -301,12 +336,17 @@ fn find_tab(job: Job, start: Instant) -> Option<isize> {
     if route(job.terminal, WINDOWS_TERMINAL, &above, false) != Route::Helper {
         return None;
     }
+    if !wanted() || !alone(PREPARE.saturating_sub(start.elapsed())) {
+        return None;
+    }
     join(job.pid)?;
     if start.elapsed() > PREPARE {
         return None;
     }
     let title = Arc::new(Title::new(Joined, format!("{TITLE}{:?}", GUID::new().ok()?)));
-    within(WORK, &title, move |title| choose(&Terminal::open(job.terminal)?, title))
+    within(WORK, &title, move |title| {
+        choose(&Terminal::open(job.terminal)?, title, &wanted)
+    })
 }
 
 /// Joins the console of that process. Ctrl+C in there no longer ends us, or the title would stay.
@@ -350,6 +390,14 @@ impl Console for Joined {
     }
 }
 
+/// What to put back for that title. One of ours was left behind by a helper that Windows ended: no other
+/// is at work, see `alone`. Then the terminal shows its own again.
+fn worth_keeping(title: String) -> String {
+    let id = title.strip_prefix(TITLE).filter(|id| id.len() == GUID_CHARS);
+    let ours = id.is_some_and(|id| id.bytes().all(|b| b == b'-' || b.is_ascii_hexdigit()));
+    if ours { String::new() } else { title }
+}
+
 enum Old {
     Untouched,
     Replaced(String),
@@ -375,12 +423,21 @@ impl<C: Console> Title<C> {
         if !matches!(*state, Old::Untouched) {
             return false;
         }
-        // One of ours is no title to go back to: another helper is at work.
-        let Some(old) = self.console.title().filter(|old| !old.starts_with(TITLE)) else {
+        let Some(old) = self.console.title() else { return false };
+        *state = Old::Replaced(worth_keeping(old));
+        self.console.set_title(&self.name)
+    }
+
+    /// Replaces the title that the session has set meanwhile. `false` if it has not.
+    fn replace_again(&self) -> bool {
+        let mut state = self.old.lock().unwrap_or_else(PoisonError::into_inner);
+        let Old::Replaced(old) = &mut *state else { return false };
+        let Some(newer) = self.console.title().filter(|title| *title != self.name) else {
             return false;
         };
-        *state = Old::Replaced(old);
-        self.console.set_title(&self.name)
+        *old = newer;
+        self.console.set_title(&self.name);
+        true
     }
 
     /// Leaves a title alone that the session has set meanwhile. `true` for the one call that ends it.
@@ -414,43 +471,52 @@ fn within<C: Console + Send + Sync + 'static>(
 /// The tabs of one terminal.
 trait Tabs {
     type Tab;
+    /// How many windows there are, hidden ones too.
     fn windows(&self) -> usize;
-    /// Every tab of every window with its name. `None` if one of them would not say.
+    /// Every tab of every window that can be seen, with its name. `None` if one of them would not say.
     fn list(&self) -> Option<Vec<(String, Self::Tab)>>;
     /// The window of that tab.
     fn window(&self, tab: &Self::Tab) -> isize;
     fn select(&self, tab: &Self::Tab) -> bool;
 }
 
-/// Selects the tab that shows the title. The window it is in, or `None` if that is not certain.
-fn choose<T: Tabs>(tabs: &T, title: &Title<impl Console>) -> Option<isize> {
+/// Selects the tab that shows the title. The window it is in, or `None` if that is not certain or not
+/// `wanted` any more.
+fn choose<T: Tabs>(tabs: &T, title: &Title<impl Console>, wanted: &impl Fn() -> bool) -> Option<isize> {
     // Asked before the title changes: a terminal that hangs leaves it alone.
     if let ([(_, only)], 1) = (tabs.list()?.as_slice(), tabs.windows()) {
         return Some(tabs.window(only));
     }
-    let tab = if title.replace() { shown(tabs, &title.name) } else { None };
+    let tab = if wanted() && title.replace() { shown(tabs, title, wanted) } else { None };
     let in_time = title.restore();
-    let tab = tab.filter(|_| in_time)?;
+    let tab = tab.filter(|_| in_time && wanted())?;
     tabs.select(&tab).then(|| tabs.window(&tab))
 }
 
-/// Waits for the one tab with that name.
-fn shown<T: Tabs>(tabs: &T, name: &str) -> Option<T::Tab> {
+/// Waits for the one tab with the title. A session at work changes its own again and again, so that may
+/// hide ours once.
+fn shown<T: Tabs>(tabs: &T, title: &Title<impl Console>, wanted: &impl Fn() -> bool) -> Option<T::Tab> {
     let start = Instant::now();
+    let mut again = false;
     loop {
-        let mut same = tabs.list()?.into_iter().filter(|(shown, _)| shown == name);
+        let mut same = tabs.list()?.into_iter().filter(|(shown, _)| *shown == title.name);
         match (same.next(), same.next()) {
             (Some((_, tab)), None) => return Some(tab),
             (Some(_), Some(_)) => return None,
-            (None, _) if start.elapsed() >= SHOWN => return None,
-            (None, _) => std::thread::sleep(LOOK_AGAIN),
+            (None, _) if start.elapsed() >= SHOWN || !wanted() => return None,
+            (None, _) => {
+                again = again || title.replace_again();
+                std::thread::sleep(LOOK_AGAIN);
+            }
         }
     }
 }
 
 /// Windows Terminal, as screen readers see it.
 struct Terminal {
+    /// Those that can be seen.
     windows: Vec<(isize, IUIAutomationElement)>,
+    count: usize,
     tab: IUIAutomationCondition,
     with_name: IUIAutomationCacheRequest,
 }
@@ -458,6 +524,7 @@ struct Terminal {
 impl Terminal {
     fn open(pid: u32) -> Option<Self> {
         let windows = window::windows_of(pid);
+        let count = window::count_windows(pid, WINDOWS_TERMINAL_CLASS)?;
         // SAFETY: COM stays entered on this thread, which ends with the helper. A closed window gives an
         // error.
         unsafe {
@@ -469,7 +536,7 @@ impl Terminal {
             with_name.AddProperty(UIA_NamePropertyId).ok()?;
             let element = |window: isize| Some((window, reader.ElementFromHandle(HWND(window as *mut c_void)).ok()?));
             let windows = windows.into_iter().map(element).collect::<Option<_>>()?;
-            Some(Self { windows, tab, with_name })
+            Some(Self { windows, count, tab, with_name })
         }
     }
 }
@@ -478,7 +545,7 @@ impl Tabs for Terminal {
     type Tab = (isize, IUIAutomationElement);
 
     fn windows(&self) -> usize {
-        self.windows.len()
+        self.count
     }
 
     fn list(&self) -> Option<Vec<(String, Self::Tab)>> {
@@ -566,8 +633,8 @@ mod tests {
         // Another terminal opened from Warp.
         let nested = above(&[(5, "cmd.exe"), (4, WINDOWS_TERMINAL), (3, "pwsh.exe"), (2, WARP)]);
         assert_eq!(route(4, WINDOWS_TERMINAL, &nested, true), Route::Helper);
-        let code = above(&[(5, "cmd.exe"), (4, "Code.exe"), (2, WARP)]);
-        assert_eq!(route(4, "Code.exe", &code, true), Route::Look);
+        let tabby = above(&[(5, "cmd.exe"), (4, "Tabby.exe"), (2, WARP)]);
+        assert_eq!(route(4, "Tabby.exe", &tabby, true), Route::Look);
     }
 
     #[test]
@@ -579,8 +646,8 @@ mod tests {
     }
 
     #[test]
-    fn without_tabs_there_is_nothing_to_look_for() {
-        for exe in ["claude.exe", "conhost.exe", "cmd.exe", "chrome.exe", ""] {
+    fn without_tabs_and_in_an_editor_there_is_nothing_to_look_for() {
+        for exe in ["claude.exe", "conhost.exe", "cmd.exe", "Code.exe", "Code - Insiders.exe", "Cursor.exe", ""] {
             assert_eq!(route(2, exe, &above(&[(3, "cmd.exe"), (2, exe)]), true), Route::None, "{exe}");
         }
     }
@@ -617,7 +684,7 @@ mod tests {
             Job { pid, created, terminal: 4 },
             Job { pid, created, terminal: pid },
         ] {
-            assert_eq!(find_tab(job, start), None, "{job:?}");
+            assert_eq!(find_tab(job, start, || true), None, "{job:?}");
         }
     }
 
@@ -699,7 +766,7 @@ mod tests {
     fn the_one_tab_with_the_title_is_selected_and_the_title_is_back_by_then() {
         let console = Fake::new("same");
         let bar = Bar::new(&console, 2, &[(10, Some("same")), (20, Some("same")), (20, None)]);
-        assert_eq!(choose(&bar, &title(&console)), Some(20));
+        assert_eq!(choose(&bar, &title(&console), &|| true), Some(20));
         assert_eq!(*bar.selected.borrow(), [2]);
         assert_eq!((bar.then.borrow().as_str(), console.changes()), ("same", 2));
     }
@@ -713,7 +780,7 @@ mod tests {
         for (windows, tabs) in [(1, none), (2, many)] {
             let console = Fake::new("same");
             let bar = Bar::new(&console, windows, &tabs);
-            assert_eq!(choose(&bar, &title(&console)), None);
+            assert_eq!(choose(&bar, &title(&console), &|| true), None);
             assert!(bar.selected.borrow().is_empty());
             assert_eq!((console.now().as_str(), console.changes()), ("same", 2));
         }
@@ -723,22 +790,135 @@ mod tests {
     fn the_only_tab_needs_no_title() {
         let console = Fake::new("same");
         let bar = Bar::new(&console, 1, &[(10, Some("x"))]);
-        assert_eq!(choose(&bar, &title(&console)), Some(10));
+        assert_eq!(choose(&bar, &title(&console), &|| true), Some(10));
         assert!(bar.selected.borrow().is_empty());
         assert_eq!(console.changes(), 0);
-        // The tabs of the other window are hidden.
-        assert_eq!(choose(&Bar::new(&console, 2, &[(10, Some("x"))]), &title(&console)), None);
+        // The other window or its tabs are hidden, and the session may be in there.
+        assert_eq!(choose(&Bar::new(&console, 2, &[(10, Some("x"))]), &title(&console), &|| true), None);
         assert_eq!(console.now(), "same");
     }
 
     #[test]
     fn a_title_that_cannot_be_put_back_is_not_replaced() {
-        for console in [Fake { mute: true, ..Fake::new("a") }, Fake::new("yaratik-2")] {
+        let console = Fake { mute: true, ..Fake::new("a") };
+        let title = title(&console);
+        assert!(!title.replace());
+        assert!(!title.restore());
+        assert_eq!(console.changes(), 0);
+    }
+
+    #[test]
+    fn a_title_left_behind_is_replaced_for_good() {
+        let left = format!("{TITLE}{:?}", GUID::from_u128(0xab));
+        assert_eq!(left.len(), TITLE.len() + GUID_CHARS);
+        let kept = [format!("{left}0"), format!("a{left}"), left.replace("AB", "XY"), "yaratik-2".into()];
+        for (old, back) in std::iter::once((left, String::new())).chain(kept.map(|title| (title.clone(), title))) {
+            let console = Fake::new(&old);
             let title = title(&console);
-            assert!(!title.replace());
-            assert!(!title.restore());
-            assert_eq!(console.changes(), 0);
+            assert!(title.replace() && title.restore());
+            assert_eq!(console.now(), back);
         }
+    }
+
+    #[test]
+    fn a_title_that_hides_ours_is_replaced_once() {
+        let console = Fake::new("old");
+        // Sets a new title of its own each time before the tabs are read, `0` times more.
+        struct Busy(Bar, std::cell::Cell<u32>);
+        impl Tabs for Busy {
+            type Tab = usize;
+            fn windows(&self) -> usize {
+                1
+            }
+            fn list(&self) -> Option<Vec<(String, usize)>> {
+                if self.0.console.now().starts_with(TITLE) && self.1.get() > 0 {
+                    self.1.set(self.1.get() - 1);
+                    self.0.console.set_title(&format!("busy {}", self.1.get()));
+                }
+                self.0.list()
+            }
+            fn window(&self, tab: &usize) -> isize {
+                self.0.window(tab)
+            }
+            fn select(&self, tab: &usize) -> bool {
+                self.0.select(tab)
+            }
+        }
+        let busy = |times: u32| Busy(Bar::new(&console, 1, &[(10, Some("a")), (10, None)]), times.into());
+        assert_eq!(choose(&busy(1), &title(&console), &|| true), Some(10));
+        assert_eq!(console.now(), "busy 0");
+        assert_eq!(choose(&busy(3), &title(&console), &|| true), None);
+        assert_eq!(console.now(), "busy 1");
+        // Not before it was replaced at all, nor after it is back.
+        let title = title(&console);
+        assert!(!title.replace_again());
+        assert!(title.replace() && !title.replace_again() && title.restore());
+        assert!(!title.replace_again());
+        assert_eq!(console.now(), "busy 1");
+    }
+
+    #[test]
+    fn nothing_is_touched_once_nobody_waits() {
+        let console = Fake::new("old");
+        let bar = Bar::new(&console, 1, &[(10, Some("a")), (10, None)]);
+        assert_eq!(choose(&bar, &title(&console), &|| false), None);
+        assert_eq!(console.changes(), 0);
+        // Given up while the title is shown: it comes back, and no tab is selected.
+        assert_eq!(choose(&bar, &title(&console), &|| console.changes() == 0), None);
+        assert_eq!((console.now().as_str(), console.changes()), ("old", 2));
+        let hidden = Bar::new(&console, 1, &[(10, Some("a")), (10, Some("b"))]);
+        let start = Instant::now();
+        assert_eq!(choose(&hidden, &title(&console), &|| console.changes() == 2), None);
+        assert!(start.elapsed() < SHOWN);
+        assert_eq!((console.now().as_str(), console.changes()), ("old", 4));
+        assert!(bar.selected.borrow().is_empty());
+    }
+
+    #[test]
+    fn the_helper_hears_that_nobody_waits_any_more() {
+        let (input, app) = std::io::pipe().unwrap();
+        let handle = std::os::windows::io::AsRawHandle::as_raw_handle(&input) as isize;
+        assert!(awaited(handle));
+        drop(app);
+        assert!(!awaited(handle));
+        // Started by hand it has no such input.
+        assert!(!awaited(0));
+    }
+
+    #[test]
+    fn a_slow_helper_is_left_alone_and_not_waited_for() {
+        // Ends once its input is closed.
+        let start = || {
+            let mut slow = Command::new("cmd");
+            slow.args(["/d", "/c", "set /p x= & exit 7"]).stdin(Stdio::piped()).stdout(Stdio::null());
+            slow.creation_flags(CREATE_NO_WINDOW.0).spawn().unwrap()
+        };
+        let long = Duration::from_secs(60);
+        for (time, wanted) in [(Duration::from_millis(50), true), (long, false)] {
+            let mut helper = start();
+            let began = Instant::now();
+            assert_eq!(answer(&mut helper, time, || wanted), None);
+            assert!(began.elapsed() < Duration::from_secs(5));
+            assert!(helper.try_wait().unwrap().is_none(), "it still runs");
+            drop(helper.stdin.take());
+            assert_eq!(answer(&mut helper, long, || true), Some(7));
+        }
+    }
+
+    #[test]
+    fn only_one_helper_is_at_work() {
+        // Whoever has the mutex keeps it until its thread ends.
+        let (tell, told) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let first = std::thread::spawn(move || {
+            tell.send(alone(Duration::from_secs(5))).unwrap();
+            let _ = released.recv();
+        });
+        assert!(told.recv().unwrap());
+        assert!(!alone(Duration::ZERO));
+        drop(release);
+        first.join().unwrap();
+        assert!(alone(Duration::from_secs(5)));
     }
 
     #[test]

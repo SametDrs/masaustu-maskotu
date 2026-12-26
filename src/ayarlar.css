@@ -1,3 +1,5 @@
+/* Scrolls by wheel, touch and keys, without a bar. */
+html { scrollbar-width: none; }
 :root {
   color-scheme: light dark;
   /* The same as the window's background in panel.rs. */

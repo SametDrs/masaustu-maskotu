@@ -445,6 +445,15 @@ struct Terminal {
 }
 
 impl Terminal {
+    /// Whether the process has ended.
+    fn ended(&self, desktop: &impl Desktop) -> bool {
+        match desktop.life(self.pid) {
+            Life::Gone => true,
+            Life::Running(created) => self.created.is_some_and(|c| c != created),
+            Life::Unknown => self.window.is_some_and(|w| !desktop.alive(w)),
+        }
+    }
+
     fn asked_within(&self, time: Duration, now: Instant) -> bool {
         self.asked.is_some_and(|asked| now.saturating_duration_since(asked) < time)
     }
@@ -473,6 +482,8 @@ pub struct Engine<D: Desktop> {
     desktop: D,
     state: State,
     terminals: HashMap<String, Terminal>,
+    /// Those of the sessions that the state has forgotten, only to notice the end of the process.
+    forgotten: HashMap<String, Terminal>,
     /// Counts lookups.
     lookups: u64,
     view: View,
@@ -582,6 +593,7 @@ impl<D: Desktop> Engine<D> {
             desktop,
             state,
             terminals: HashMap::new(),
+            forgotten: HashMap::new(),
             lookups: 0,
             pauses: Pauses::default(),
             way_back: None,
@@ -743,14 +755,21 @@ impl<D: Desktop> Engine<D> {
     /// Drops sessions whose process ended without a `SessionEnd`: nobody can answer them. What
     /// they finished is still worth telling, unless their window was closed too.
     fn drop_dead(&mut self) {
-        let Self { desktop, state, terminals, .. } = self;
+        let Self { desktop, state, terminals, forgotten, .. } = self;
+        forgotten.retain(|session, terminal| {
+            // Heard of again, or closed.
+            if !state.forgot(session) {
+                return false;
+            }
+            let gone = terminal.ended(desktop);
+            if gone {
+                state.remove(session);
+            }
+            !gone
+        });
         terminals.retain(|session, terminal| {
             let window = terminal.window.is_some_and(|w| desktop.alive(w));
-            let gone = match desktop.life(terminal.pid) {
-                Life::Gone => true,
-                Life::Running(created) => terminal.created.is_some_and(|c| c != created),
-                Life::Unknown => terminal.window.is_some() && !window,
-            };
+            let gone = terminal.ended(desktop);
             let closed = terminal.window.is_some() && !window && !terminal.pending;
             let keep = !gone || (!closed && state.untold(session));
             if !keep {
@@ -1323,7 +1342,14 @@ impl<D: Desktop> Engine<D> {
         self.state.remind(now);
         // The end of a process is noticed by its terminal.
         self.state.drop_silent(now, |session| self.terminals.contains_key(session));
-        self.terminals.retain(|session, _| self.state.remembers(session));
+        let Self { state, terminals, forgotten, .. } = self;
+        terminals.retain(|session, terminal| {
+            let keep = state.remembers(session);
+            if !keep && state.forgot(session) {
+                forgotten.insert(session.clone(), std::mem::take(terminal));
+            }
+            keep
+        });
         let mut focused = Vec::new();
         for (session, terminal) in &self.terminals {
             // A dead handle never equals the foreground window. While a lookup runs, the window may
@@ -6167,6 +6193,46 @@ mod tests {
         bell(&mut e, "a", SILENT, t);
         e.tick(t + 31 * MINUTE);
         assert!(!e.state.remembers("a") && e.idle());
+    }
+
+    #[test]
+    fn a_forgotten_turn_holds_an_update_back_until_its_process_ends_but_not_the_exit() {
+        let t = Instant::now();
+        let agy = |kind| Event { agent: Agent::Agy, ..event("a", kind) };
+        let forgotten = || {
+            let (mut e, fake) = engine(&[], t);
+            e.event(agy(Kind::Working), Some(1), t);
+            for minute in 0..=31 {
+                e.tick(t + minute * MINUTE);
+            }
+            assert!(e.list(t).is_empty() && e.terminals.is_empty() && !e.idle());
+            (e, fake)
+        };
+        let (mut e, _) = forgotten();
+        for minute in 32..=119 {
+            e.tick(t + minute * MINUTE);
+            assert!(!e.idle(), "{minute}");
+        }
+        e.tick(t + 120 * MINUTE);
+        assert!(e.idle());
+        let later = t + 32 * MINUTE;
+        let (mut e, fake) = forgotten();
+        fake.lives.borrow_mut().insert(1, Life::Gone);
+        assert!(!e.deserted(later));
+        assert!(e.deserted(later + DESERTED));
+        let (mut e, fake) = forgotten();
+        fake.lives.borrow_mut().insert(1, Life::Gone);
+        e.tick(later);
+        assert!(e.idle() && e.forgotten.is_empty());
+        // Its number goes with the process too.
+        e.event(event("b", Kind::Working), Some(2), later);
+        assert_eq!(e.list(later)[0].listed.project, "p");
+        // Back in another process, the end of the first one ends nothing.
+        let (mut e, fake) = forgotten();
+        e.event(agy(Kind::Working), Some(2), later);
+        fake.lives.borrow_mut().insert(1, Life::Gone);
+        e.tick(later);
+        assert!(e.list(later).len() == 1 && !e.idle() && e.forgotten.is_empty());
     }
 
     #[test]

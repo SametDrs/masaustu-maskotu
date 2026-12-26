@@ -149,7 +149,13 @@ pub fn parse_agy(body: &[u8]) -> Option<(Event, u32)> {
     Some((Event { agent: Agent::Agy, session, project, parent, title: None, kind }, pid))
 }
 
+/// Characters without a width, and those that turn the direction of the text around.
+fn is_unseen(c: char) -> bool {
+    matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+}
+
 fn clean_title(title: &str) -> String {
+    let title = title.replace(is_unseen, "");
     let words = title.split(|c: char| c.is_whitespace() || c.is_control()).filter(|word| !word.is_empty());
     let line = words.collect::<Vec<_>>().join(" ");
     line.chars().take(TITLE_CHARS).collect::<String>().trim_end().to_owned()
@@ -422,6 +428,13 @@ mod tests {
             assert_eq!(title(event, json!("Deneme")).as_deref(), Some("Deneme"));
             assert_eq!(title(event, json!(" a\n\u{1b}b\t ")).as_deref(), Some("a b"));
             assert_eq!(title(event, json!("ş".repeat(99))), Some("ş".repeat(40)));
+            // They would hide or turn around what comes after them.
+            for unseen in ['\u{200b}', '\u{200f}', '\u{202a}', '\u{202e}', '\u{2060}', '\u{2069}', '\u{feff}'] {
+                assert_eq!(title(event, json!(format!("{unseen}a{unseen}b {unseen} c"))).as_deref(), Some("ab c"));
+                assert_eq!(title(event, json!(format!("{unseen} {unseen}"))).as_deref(), Some(""));
+                let long = format!("{unseen}ş").repeat(99);
+                assert_eq!(title(event, json!(long)), Some("ş".repeat(40)));
+            }
         }
         // Only a prompt without one means that there is none.
         assert_eq!(title("UserPromptSubmit", json!(null)).as_deref(), Some(""));

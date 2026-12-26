@@ -410,6 +410,14 @@ impl Session {
     }
 }
 
+/// What is kept of a turn of agy that nothing was heard of for long, while its process lives.
+struct Forgotten {
+    /// As in `Session`: they stay taken.
+    numbers: HashMap<Folder, u32>,
+    /// As in `Session`. The turn may still go on, unseen.
+    heard: Instant,
+}
+
 #[derive(Default)]
 pub struct State {
     sessions: HashMap<String, Session>,
@@ -424,6 +432,8 @@ pub struct State {
     /// The bells of sessions that `drop_silent` has forgotten, for when they are heard of again.
     /// Never of a session we know, and none that is on "all".
     bells: HashMap<String, Bell>,
+    /// All sessions that `drop_silent` has forgotten and that may be heard of again. Never one we know.
+    forgotten: HashMap<String, Forgotten>,
 }
 
 impl State {
@@ -440,6 +450,8 @@ impl State {
         if !matches!(e.kind, Kind::Approval { .. }) {
             if let Some(session) = self.sessions.get_mut(&e.session) {
                 session.heard = now;
+            } else if let Some(forgotten) = self.forgotten.get_mut(&e.session) {
+                forgotten.heard = now;
             }
         }
         // Never creates a session. The first prompt of one tells its title too.
@@ -477,13 +489,14 @@ impl State {
         self.events += 1;
         let alert = self.events;
         let bell = self.bells.remove(&e.session).unwrap_or(Bell::All);
+        let numbers = self.forgotten.remove(&e.session).map(|f| f.numbers).unwrap_or_default();
         let id = e.session.clone();
         let session = self.sessions.entry(e.session).or_insert_with(|| Session {
             agent: e.agent,
             project: String::new(),
             parent: String::new(),
             title: String::new(),
-            numbers: HashMap::new(),
+            numbers,
             phase: Phase::Idle,
             heard: now,
             since: now,
@@ -626,7 +639,9 @@ impl State {
     /// Gives the session the lowest free number of its folder, unless it has one there.
     fn number(&mut self, id: &str) {
         let Some(folder) = self.sessions.get(id).map(Session::folder) else { return };
-        let taken: Vec<_> = self.sessions.values().filter_map(|s| s.numbers.get(&folder)).copied().collect();
+        let forgotten = self.forgotten.values().map(|f| &f.numbers);
+        let all = self.sessions.values().map(|s| &s.numbers).chain(forgotten);
+        let taken: Vec<_> = all.filter_map(|numbers| numbers.get(&folder)).copied().collect();
         let free = (1..).find(|number| !taken.contains(number)).unwrap_or(u32::MAX);
         if let Some(session) = self.sessions.get_mut(id) {
             session.numbers.entry(folder).or_insert(free);
@@ -786,14 +801,21 @@ impl State {
     pub fn remove(&mut self, session: &str) {
         self.sessions.remove(session);
         self.bells.remove(session);
+        self.forgotten.remove(session);
     }
 
     pub fn knows(&self, session: &str) -> bool {
         self.sessions.contains_key(session)
     }
 
-    /// Whether anything is left of the session, be it only its bell. The end of its process has to be
-    /// told by `remove` then.
+    /// Whether `drop_silent` has forgotten the session, but for what it may still need. The end of its
+    /// process has to be told by `remove` then.
+    pub fn forgot(&self, session: &str) -> bool {
+        self.forgotten.contains_key(session)
+    }
+
+    /// Whether the user can still tell the session apart from a new one, be it only by its bell. The end
+    /// of its process has to be told by `remove` then.
     pub fn remembers(&self, session: &str) -> bool {
         self.knows(session) || self.bells.contains_key(session)
     }
@@ -831,15 +853,20 @@ impl State {
         }
     }
 
-    /// Forgets the turns of agy whose end nobody reported. The session may go on, so its bell is kept
-    /// if it `lives`: if the end of its process will be noticed.
+    /// Forgets the turns of agy whose end nobody reported. The session may go on, so its bell and its
+    /// numbers are kept if it `lives`: if the end of its process will be noticed. So may the turn, which
+    /// `at_work` goes on counting then.
     pub fn drop_silent(&mut self, now: Instant, lives: impl Fn(&str) -> bool) {
-        let Self { sessions, bells, .. } = self;
+        let Self { sessions, bells, forgotten, .. } = self;
         sessions.retain(|id, s| {
             let working = s.agent == Agent::Agy && matches!(s.phase, Phase::Working);
             let keep = !working || now.saturating_duration_since(s.since) < SILENCE;
-            if !keep && s.bell != Bell::All && lives(id) {
-                bells.insert(id.clone(), s.bell);
+            if !keep && lives(id) {
+                if s.bell != Bell::All {
+                    bells.insert(id.clone(), s.bell);
+                }
+                let numbers = std::mem::take(&mut s.numbers);
+                forgotten.insert(id.clone(), Forgotten { numbers, heard: s.heard });
             }
             keep
         });
@@ -890,20 +917,22 @@ impl State {
     pub fn tick(&mut self, now: Instant) {
         let Some(last) = self.ticked.replace(now) else { return };
         if now.saturating_duration_since(last) > ASLEEP {
-            for session in self.sessions.values_mut() {
-                session.heard += now.saturating_duration_since(session.heard.max(last));
+            let forgotten = self.forgotten.values_mut().map(|f| &mut f.heard);
+            for heard in self.sessions.values_mut().map(|s| &mut s.heard).chain(forgotten) {
+                *heard += now.saturating_duration_since((*heard).max(last));
             }
         }
     }
 
     /// Whether a turn goes on or a subagent runs, as of the last tick: right after a sleep, what was at
     /// work before still is. A turn that waits counts even if the user has seen that, as nothing is
-    /// heard between the approval of a tool and its end.
+    /// heard between the approval of a tool and its end. So does a forgotten one.
     pub fn at_work(&self) -> bool {
-        let lives = |s: &Session| {
-            self.ticked.is_none_or(|now| now.saturating_duration_since(s.heard) < WORK_LIFE)
+        let lives = |heard: Instant| {
+            self.ticked.is_none_or(|now| now.saturating_duration_since(heard) < WORK_LIFE)
         };
-        self.sessions.values().any(|s| (s.phase.open() || !s.helpers.is_empty()) && lives(s))
+        self.sessions.values().any(|s| (s.phase.open() || !s.helpers.is_empty()) && lives(s.heard))
+            || self.forgotten.values().any(|f| lives(f.heard))
     }
 
     /// Running subagents over all sessions.
@@ -1130,6 +1159,32 @@ mod tests {
         s.remove("b");
         s.remove("d");
         assert_eq!(names(&s), ["portfolyo"]);
+    }
+
+    #[test]
+    fn a_forgotten_session_keeps_its_number_while_it_lives() {
+        let t = Instant::now();
+        let at_agy = |id: &str| Event { agent: Agent::Agy, ..prompt(id, "is", "web", "") };
+        let forgotten = |lives: bool| {
+            let mut s = State::new();
+            s.apply(at_agy("a"), t);
+            s.apply(prompt("b", "is", "web", ""), t);
+            s.drop_silent(t + SILENCE, |_| lives);
+            assert_eq!(names(&s), ["web 2"]);
+            s
+        };
+        let mut s = forgotten(true);
+        s.apply(prompt("c", "is", "web", ""), t);
+        assert_eq!(names(&s), ["web 2", "web 3"]);
+        s.apply(at_agy("a"), t);
+        assert_eq!(names(&s), ["web 1", "web 2", "web 3"]);
+        // Free again after its end, or if that would not be noticed.
+        let mut ended = forgotten(true);
+        ended.remove("a");
+        for mut s in [ended, forgotten(false)] {
+            s.apply(prompt("c", "is", "web", ""), t);
+            assert_eq!(names(&s), ["web 2", "web 1"]);
+        }
     }
 
     #[test]
@@ -2478,6 +2533,58 @@ mod tests {
         s.apply(line(false, 200), t + secs(7200));
         assert!(works(&mut s, t, 120, 239));
         assert!(!works(&mut s, t, 240, 240));
+    }
+
+    /// A turn of agy that began at `t`, used a tool 20 minutes later and is forgotten after 30.
+    fn forgotten(t: Instant) -> State {
+        let mut s = agy_working(t);
+        s.apply(agy("a", starts("Bash", "1")), t + secs(20 * 60));
+        assert!(works(&mut s, t, 0, 30));
+        s.drop_silent(t + SILENCE, |_| true);
+        assert!(!s.knows("a") && s.list(t + SILENCE).is_empty());
+        s
+    }
+
+    #[test]
+    fn a_forgotten_turn_is_at_work_for_two_hours_after_its_last_event() {
+        let t = Instant::now();
+        let mut s = forgotten(t);
+        assert!(works(&mut s, t, 30, 139));
+        assert!(!works(&mut s, t, 140, 140));
+        // The tool goes on for longer than that, or ends and brings no session back.
+        s.apply(agy("a", Kind::Tool { tool: "Bash".into(), id: None, running: false }), t + secs(140 * 60));
+        assert!(!s.knows("a") && works(&mut s, t, 140, 259));
+        // The status line repeats itself.
+        s.apply(idle_line(1), t + secs(259 * 60));
+        assert!(!works(&mut s, t, 260, 260));
+        // Ten hours asleep do not count.
+        let mut s = forgotten(t);
+        assert!(works(&mut s, t, 30, 60));
+        assert!(works(&mut s, t, 660, 739));
+        assert!(!works(&mut s, t, 740, 740));
+    }
+
+    #[test]
+    fn a_forgotten_turn_is_at_work_until_its_end_is_told() {
+        let t = Instant::now();
+        let now = t + SILENCE;
+        for end in [done(), Kind::Failed, Kind::Interrupted, Kind::Closed] {
+            let mut s = forgotten(t);
+            s.apply(agy("a", end.clone()), now);
+            assert!(!s.at_work(), "{end:?}");
+        }
+        let mut s = forgotten(t);
+        s.remove("a");
+        assert!(!s.at_work());
+        // Back at work, it is a session like any other.
+        let mut s = forgotten(t);
+        s.apply(agy("a", Kind::Working), now);
+        s.apply(agy("a", done()), now);
+        assert!(!s.at_work());
+        // Without a process nobody would hear of its end.
+        let mut s = agy_working(t);
+        s.drop_silent(now, |_| false);
+        assert!(!s.at_work());
     }
 
     #[test]

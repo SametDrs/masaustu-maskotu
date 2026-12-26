@@ -66,7 +66,7 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 - `Stop` sırası: hata ya da `ERROR` ise hata; `USER_CANCELED` ise kesildi; `fullyIdle: false` ise arka planda sürüyor; yoksa bitti.
 - `CLAUDECODE` ortam değişkeni doluysa hiçbir şey yollanmaz: agy'yi Claude başlatmıştır, uyarıyı Claude'un olayı verir.
 - Oturumun süreci, ileticinin üstündeki kabuk olmayan (`cmd`, `powershell`, `pwsh`, `conhost`) ilk süreçtir. Süreç bulunamazsa olay yok sayılır. Sunucu, bildirilen sürecin bağlanan ileticiyi gerçekten başlattığına bakar; başlatmadıysa olayı atar. agy oturumları `agy:` önekiyle tutulur, Claude oturumlarına karışamaz.
-- Bitiş olayı gelmeyen çalışma 30 dakika sessizlikten sonra unutulur. Cevapsız soru süreye bakılarak kapanmaz: agy kapanınca, yeni tur başlayınca ya da durum satırı 5 dakika boyunca `agent_state: idle` dedikten sonra biter. Soru açıkken agy'nin `idle` deyip demediği denenmedi, süre bu yüzden uzun.
+- Bitiş olayı gelmeyen çalışma 30 dakika sessizlikten sonra unutulur: ekrandan ve karttan kalkar. Uzun bir araç hâlâ çalışıyor olabilir, bu yüzden güncellemeyi bir süre daha bekletir (bkz. **Otomatik güncelleme**). Cevapsız soru süreye bakılarak kapanmaz: agy kapanınca, yeni tur başlayınca ya da durum satırı 5 dakika boyunca `agent_state: idle` dedikten sonra biter. Soru açıkken agy'nin `idle` deyip demediği denenmedi, süre bu yüzden uzun.
 - CLI'da onay: ayrı bir anahtardır, varsayılan kapalı. `~/.gemini/antigravity-cli/settings.json` içindeki `statusLine` yalnızca boşsa kurulur; kullanıcının durum satırı varsa dokunulmaz ve bu söylenir. Yalnızca `tool_confirmation_pending` değişimi kullanılır, soru beklerken yok sayılır. İletici durum tutmaz, her seferinde son hâli yollar; değişimi uygulama bulur. Bitişten sonraki 2 saniyede gelen onay işareti gecikmiş sayılır, uyarı vermez. Cevaptan sonraki 2 saniyede gelen işaret bekletilir; bu sürede geri alınmazsa yeni onaydır ve uyarı verir. Böylece tek bir kayıp ya da sırası karışmış bildirim sonraki onayı susturmaz.
 - Masaüstünde onay algılanamaz: belgelenmiş bir işaret yok. Süreye bakıp tahmin edilmez, ayarlarda söylenir.
 - Antigravity, `~/.gemini/config` ya da `~/.gemini/antigravity-cli` klasörü varsa bulunmuş sayılır; yalnız `~/.gemini` yetmez (Gemini CLI de oluşturur).
@@ -306,9 +306,9 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
 - Fare maskotun üstünde yaklaşık yarım saniye kıpırdamadan durunca açılır. Gezdirmek sevme sayılır, kartı açmaz.
 - Her satırda proje, durum ve süre yazar: `sbypass çalışıyor 4 dk`, `portfolyo onay bekliyor 1 dk`, `adisyon bitti`. Komut, araç içeriği ve yol gösterilmez.
 - Oturumun adı (0.8.0): kart, balon, "sen yokken" özeti ve "sekmesine bak" ipucu aynı adı kullanır. agy oturumlarında ad yoktur, gerisi aynıdır.
-  - `/rename` ile ad verilmişse `portfolyo · Ödeme sayfası` yazar. Ad en çok 40 karakterdir, kontrol karakterleri boşluk olur. Yeni ad sonraki istemde görünür.
+  - `/rename` ile ad verilmişse `portfolyo · Ödeme sayfası` yazar. Ad en çok 40 karakterdir, kontrol karakterleri boşluk olur. Görünmeyen ve yazı yönünü değiştiren karakterler silinir; geriye bir şey kalmazsa ad yok sayılır. Birleşik emojiler bu yüzden ayrılabilir. Yeni ad sonraki istemde görünür.
   - Aynı adlı projeler farklı klasörlerdeyse `iş/portfolyo` yazar. Büyük küçük harf ve `/` ile `\` farkı önemsizdir. Üst klasör yoksa (sürücü kökü) ya da adı kullanıcı klasörünün adıysa yazılmaz, numara kullanılır. Üst klasörlerin adı da aynıysa ikisi aynı klasör sayılır.
-  - Aynı klasörde birden çok oturum varsa `portfolyo 1`, `portfolyo 2` yazar. Tek oturum yalnızca `portfolyo` olur. Numara oturum başlayınca verilir, bitene kadar değişmez: 1 kapanınca 2 yine `portfolyo 2` kalır, yeni oturum boştaki en küçük numarayı alır. Oturum başka klasöre geçerse orada ayrı numara alır, dönünce eskisini kullanır.
+  - Aynı klasörde birden çok oturum varsa `portfolyo 1`, `portfolyo 2` yazar. Tek oturum yalnızca `portfolyo` olur. Numara oturum başlayınca verilir, bitene kadar değişmez: 1 kapanınca 2 yine `portfolyo 2` kalır, yeni oturum boştaki en küçük numarayı alır. 30 dakika sessizlikten sonra unutulan agy oturumunun numarası süreci yaşadıkça başkasına verilmez, dönünce yine onundur. Oturum başka klasöre geçerse orada ayrı numara alır, dönünce eskisini kullanır.
   - Aynı projede aynı ad iki oturuma verilmişse onlar da üst klasör ya da numarayla ayrılır.
   - Kullanıcı klasörünün kendisinde açılan oturum `Kullanıcı klasörü` diye görünür; klasörün adı hiç yazılmaz.
   - Uzun ad kartta ve özette kısalır, numara kısalmaz.
@@ -355,6 +355,7 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
 - Şunlardan biri varken kurmaz, bekler:
   - süren bir tur ya da çalışan alt ajan (0.8.0). İki tur arasındaki boşluk yeterlidir. Cevap bekleyen tur görülmüş olsa da sürüyor sayılır: onaydan sonra araç bitene kadar haber gelmez. Stop'tan sonra arka planda süren iş de sayılır.
     - Oturumdan 2 saat hiç olay gelmezse artık bekletmez: bitişi haber verilmemiş olabilir. Kartta görünmeyi sürdürür. Oturumun ve alt ajanlarının her olayı süreyi yeniden başlatır; agy'nin kendini yineleyen durum satırı yalnızca bir şey değiştirince başlatır.
+    - 30 dakika sessizlikten sonra unutulan agy turu da son olayından 2 saat sonrasına kadar bekletir. Süreci kapanırsa ya da turun bittiği haber verilirse beklemez. Uygulamanın kapanmasını engellemez.
     - Ekran kilitliyken süre işler, çünkü iş de sürer. Bilgisayar uykudayken işlemez.
   - ekranda, ertelenmiş ya da gelmek üzere olan bir uyarı
   - susturma ya da **Ben açana kadar gizle** (yeniden açılışta kaybolurdu)

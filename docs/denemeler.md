@@ -87,3 +87,10 @@ Geliştirme derlemesinin ayrı kimlikli bir kopyasında, yan yana iki eşit ekra
 - Geçenler: tek ekranda fırlatma ve paraşüt, yan ekrana fırlatma, orada kalma ve yerin kaydedilmesi, elle yan ekrana taşıma, geri fırlatma, vuruş, sallama ve fırlatma replikleri.
 - Denemeden sonra `76f081c` ile replik zamanlaması düzeltildi; pencerede yeniden denenmedi, yalnızca testler çalıştırıldı.
 - Denenmeyenler: `Esc`, ölçeği farklı ekranlar, tepsiden susturma, yan ekrandayken yeniden başlatma, 0.4.0'dan otomatik güncelleme.
+
+## 0.6.0: oturum zili, "sen yokken" özeti, sesler, replikler, yeni ad (2026-12-26)
+Samet geliştirme derlemesinde iki adımda elle denedi ve "çalışıyor" dedi. Maddeler tek tek raporlanmadı.
+
+- 1. adımda sorulanlar: yeni adın tepside ve ayarlarda görünmesi, dört sesin **Dinle** ile çalması, yazılan repliğin pencere hemen kapatılınca da kalması, oturum zili ve satırların yerinde durması.
+- 2. adımda sorulanlar: kilit açılınca özet, özetten açılan kart ve satıra tıklama, dönüşte karşılama repliği, uzun işte konfeti (yalnızca denk gelirse).
+- Denenmeyenler: gerçek kurulum paketi, 0.5.0'dan güncelleme.

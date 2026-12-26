@@ -4,9 +4,11 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::Read;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
+use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT};
 
 /// The Claude mascot from a folder, the user's own or the installed one. Settings files hold this id.
 pub const OWN: &str = "benim";
@@ -19,6 +21,14 @@ const MAIN: &str = "main";
 /// Written last, so a folder without it was never finished.
 const ABOUT: &str = "maskot.json";
 const LIMIT: u64 = 5 * 1024 * 1024;
+/// For `ABOUT`, which only holds a name.
+const ABOUT_LIMIT: u64 = 4 * 1024;
+/// The longest side of a PNG or WebP. A small file can unpack to gigabytes.
+const SIDE: u32 = 4096;
+/// How many elements the `<use>` of an SVG may add in all, and how deep they may lead to each other:
+/// a few lines can otherwise ask for billions.
+const COPIES: usize = 100_000;
+const NESTING: usize = 8;
 const TYPES: [&str; 3] = ["svg", "png", "webp"];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -58,18 +68,180 @@ fn is_svg(bytes: &[u8]) -> bool {
     }
 }
 
-/// The picture in `bytes`, if the content is what the extension says.
+/// Width and height as the header of a PNG tells them.
+fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.get(12..16) != Some(b"IHDR") {
+        return None;
+    }
+    let number = |at: usize| Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
+    Some((number(16)?, number(20)?))
+}
+
+/// The same for the three kinds of WebP: with extras such as an animation, lossless and lossy.
+fn webp_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if !bytes.starts_with(b"RIFF") || bytes.get(8..12) != Some(b"WEBP") {
+        return None;
+    }
+    let (kind, body) = (bytes.get(12..16)?, bytes.get(20..30)?);
+    let short = |at: usize| u32::from(u16::from_le_bytes([body[at], body[at + 1]]));
+    match kind {
+        b"VP8X" => {
+            let number = |at: usize| short(at) | u32::from(body[at + 2]) << 16;
+            Some((number(4) + 1, number(7) + 1))
+        }
+        b"VP8L" if body[0] == 0x2f => {
+            let bits = short(1) | short(3) << 16;
+            Some(((bits & 0x3fff) + 1, (bits >> 14 & 0x3fff) + 1))
+        }
+        b"VP8 " if body[3..6] == [0x9d, 0x01, 0x2a] => Some((short(6) & 0x3fff, short(8) & 0x3fff)),
+        _ => None,
+    }
+}
+
+/// An opening tag: its name, whether it is also the end of the element, its `id` and what its `href`
+/// names, however that is prefixed.
+struct Tag<'a> {
+    name: &'a str,
+    closed: bool,
+    id: Option<&'a str>,
+    href: Option<&'a str>,
+}
+
+/// Reads the tag after a `<` and returns what follows it. `None` where a browser would give up, too.
+fn tag(text: &str) -> Option<(Tag<'_>, &str)> {
+    let end = text.find(|c: char| c.is_whitespace() || c == '/' || c == '>')?;
+    let (name, mut rest) = text.split_at(end);
+    let mut tag = Tag { name, closed: false, id: None, href: None };
+    loop {
+        rest = rest.trim_start();
+        if let Some(rest) = rest.strip_prefix('>') {
+            return Some((tag, rest));
+        }
+        if let Some(rest) = rest.strip_prefix("/>") {
+            tag.closed = true;
+            return Some((tag, rest));
+        }
+        let (key, after) = rest.split_once('=')?;
+        let after = after.trim_start();
+        let quote = after.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        let (value, after) = after[1..].split_once(quote)?;
+        match key.trim_end() {
+            "id" => tag.id = Some(value),
+            // Goes before the older `xlink:href`.
+            "href" => tag.href = Some(value),
+            key if key.ends_with(":href") => tag.href = tag.href.or(Some(value)),
+            _ => {}
+        }
+        rest = after;
+    }
+}
+
+/// Whether the `<use>` elements of an SVG keep to `COPIES` and `NESTING`. One that leads back to itself
+/// does not.
+fn moderate(text: &str) -> bool {
+    /// Skips to behind `end`.
+    fn past<'a>(text: &'a str, end: &str) -> Option<&'a str> {
+        text.split_once(end).map(|(_, rest)| rest)
+    }
+    // Elements in the order of their opening tags, so those inside one are a range behind it.
+    let (mut count, mut open) = (0, Vec::new());
+    let mut ids: HashMap<&str, usize> = HashMap::new();
+    // For each element, how many there are up to the end of it.
+    let mut ends = Vec::new();
+    // Where each `<use>` is, and what it names.
+    let mut uses: Vec<(usize, &str)> = Vec::new();
+    // Written with escapes, a name would not be found.
+    let mut hidden = false;
+    let mut rest = text;
+    while let Some((_, next)) = rest.split_once('<') {
+        let skipped = if let Some(comment) = next.strip_prefix("!--") {
+            past(comment, "-->")
+        } else if let Some(data) = next.strip_prefix("![CDATA[") {
+            past(data, "]]>")
+        } else if next.starts_with('?') {
+            past(next, "?>")
+        } else if next.starts_with('/') {
+            if let Some(element) = open.pop() {
+                ends[element] = count;
+            }
+            past(next, ">")
+        } else {
+            tag(next).map(|(tag, rest)| {
+                if let Some(id) = tag.id {
+                    hidden |= id.contains('&');
+                    ids.entry(id).or_insert(count);
+                }
+                if tag.name.rsplit(':').next() == Some("use") {
+                    let href = tag.href.unwrap_or("").trim();
+                    hidden |= href.contains(['&', '%']);
+                    uses.push((count, href.strip_prefix('#').unwrap_or("")));
+                }
+                if !tag.closed {
+                    open.push(count);
+                }
+                count += 1;
+                ends.push(count);
+                rest
+            })
+        };
+        let Some(skipped) = skipped else { break };
+        rest = skipped;
+    }
+    for element in open {
+        ends[element] = count;
+    }
+    // For each `<use>`, the elements it copies and which others are among them.
+    let copied: Vec<(usize, usize, usize)> = uses
+        .iter()
+        .map(|(_, name)| {
+            let Some(&from) = ids.get(name) else { return (0, 0, 0) };
+            let before = |element| uses.partition_point(|(at, _)| *at < element);
+            (ends[from] - from, before(from), before(ends[from]))
+        })
+        .collect();
+    // Each round follows them one step further, until that adds nothing.
+    let mut costs = vec![0; uses.len()];
+    for _ in 0..=NESTING {
+        let mut sums = vec![0];
+        for cost in &costs {
+            sums.push(sums[sums.len() - 1] + cost);
+        }
+        let next: Vec<usize> = copied.iter().map(|(own, from, to)| own + sums[*to] - sums[*from]).collect();
+        if next.iter().sum::<usize>() > COPIES {
+            return false;
+        }
+        if next == costs {
+            return uses.is_empty() || !hidden;
+        }
+        costs = next;
+    }
+    false
+}
+
+/// The picture in `bytes`, if the content is what the extension says and it is safe to show.
 fn check(extension: &str, bytes: Vec<u8>) -> Result<Picture, String> {
     let extension = extension.to_ascii_lowercase();
     let kind = TYPES.iter().position(|t| *t == extension);
     let kind = kind.ok_or("Yalnızca SVG, PNG ya da WebP seçilebilir.")?;
-    let genuine = match TYPES[kind] {
-        "svg" => is_svg(&bytes),
-        "png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
-        _ => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
+    let size = match TYPES[kind] {
+        // It has no pixels of its own.
+        "svg" => is_svg(&bytes).then_some((1, 1)),
+        "png" => png_size(&bytes),
+        _ => webp_size(&bytes),
     };
-    if !genuine {
+    let Some((width, height)) = size.filter(|(width, height)| *width > 0 && *height > 0) else {
         return Err(format!("Dosyanın içeriği {} değil.", extension.to_uppercase()));
+    };
+    if width.max(height) > SIDE {
+        return Err(format!("Görsel {SIDE} × {SIDE} piksel sınırını aşıyor."));
+    }
+    if let ("svg", Ok(text)) = (TYPES[kind], std::str::from_utf8(&bytes)) {
+        if ["<!DOCTYPE", "<!ENTITY"].iter().any(|banned| text.contains(banned)) {
+            return Err("SVG dosyasında DOCTYPE ya da ENTITY olamaz. O satırları silip yeniden dene.".into());
+        }
+        if !moderate(text) {
+            return Err("SVG dosyasındaki <use> öğeleri çok fazla ya da çok iç içe.".into());
+        }
     }
     Ok(Picture { kind, bytes })
 }
@@ -84,6 +256,21 @@ pub fn read(path: &Path) -> Result<Picture, String> {
         return Err("Dosya 5 MB sınırını aşıyor.".into());
     }
     check(path.extension().and_then(|e| e.to_str()).unwrap_or(""), bytes)
+}
+
+/// A file in the folder of a mascot. `None` if it is longer than `limit`, or a link: that could lead
+/// anywhere. Looked at once it is open, so it cannot be exchanged in between.
+fn stored(path: &Path, limit: u64) -> std::io::Result<Option<Vec<u8>>> {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)?;
+    if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    Ok(Some(bytes).filter(|bytes| bytes.len() as u64 <= limit))
 }
 
 /// Pictures picked for a mascot that is not added yet, by mood or `main`.
@@ -183,8 +370,8 @@ fn about(root: &Path, id: &str) -> Option<About> {
         return None;
     }
     let folder = root.join(id);
-    let about: About = serde_json::from_slice(&std::fs::read(folder.join(ABOUT)).ok()?).ok()?;
-    find(&folder, "work").is_some().then_some(about)
+    let about = serde_json::from_slice(&stored(&folder.join(ABOUT), ABOUT_LIMIT).ok()??).ok()?;
+    has_picture(&folder, "work").then_some(about)
 }
 
 pub fn list(root: &Path) -> Vec<Added> {
@@ -207,21 +394,28 @@ pub fn remove(root: &Path, id: &str) -> Result<(), String> {
     std::fs::remove_dir_all(root.join(id)).map_err(|e| format!("Maskot kaldırılamadı ({e})."))
 }
 
-/// The file for `mood` in `folder`, or the `work` one if that mood is missing.
-fn find(folder: &Path, mood: &str) -> Option<(usize, PathBuf)> {
-    [mood, "work"].iter().find_map(|name| {
-        TYPES.iter().enumerate().find_map(|(kind, extension)| {
+/// The picture for `mood` in `folder`, or the `work` one if that mood is missing. A file that is no
+/// picture we would show counts as missing. An error if there is one that cannot be read, maybe only for
+/// now.
+fn load(folder: &Path, mood: &str) -> Result<Option<Picture>, String> {
+    for name in [mood, "work"] {
+        for extension in TYPES {
             let path = folder.join(format!("{name}.{extension}"));
-            path.is_file().then_some((kind, path))
-        })
-    })
+            if !path.is_file() {
+                continue;
+            }
+            let bytes = stored(&path, LIMIT).map_err(|e| format!("Görsel okunamadı ({e})."))?;
+            if let Some(picture) = bytes.and_then(|bytes| check(extension, bytes).ok()) {
+                return Ok(Some(picture));
+            }
+        }
+    }
+    Ok(None)
 }
 
-/// `None` if there is no such file; an error if there is one that cannot be read, maybe only for now.
-fn load(folder: &Path, mood: &str) -> Result<Option<Picture>, String> {
-    let Some((kind, path)) = find(folder, mood) else { return Ok(None) };
-    let bytes = std::fs::read(path).map_err(|e| format!("Görsel okunamadı ({e})."))?;
-    Ok(Some(Picture { kind, bytes }))
+/// Also if it cannot be read right now.
+fn has_picture(folder: &Path, mood: &str) -> bool {
+    !matches!(load(folder, mood), Ok(None))
 }
 
 /// The one in the first of the roots that has the mascot.
@@ -232,7 +426,7 @@ fn first_picture<'a>(
 }
 
 fn has_pictures(folder: &Path) -> bool {
-    MOODS.iter().any(|mood| find(folder, mood).is_some())
+    MOODS.iter().any(|mood| has_picture(folder, mood))
 }
 
 /// A folder with mascots, and what the Claude one in it is called in the settings window.
@@ -310,8 +504,9 @@ pub fn picture(app: &AppHandle, id: &str, mood: &str) -> Result<Option<Picture>,
 mod tests {
     use super::*;
 
-    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n....";
-    const WEBP: &[u8] = b"RIFF\x04\0\0\0WEBPVP8 ";
+    /// The header of one with 1 × 1 pixels.
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01";
+    const WEBP: &[u8] = b"RIFF\x16\0\0\0WEBPVP8 \x0a\0\0\0\0\0\0\x9d\x01\x2a\x01\0\x01\0";
     const SVG: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
 
     struct Folder(PathBuf);
@@ -348,12 +543,12 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("mascot-test-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         assert!(load(&folder, "wait").unwrap().is_none());
-        std::fs::write(folder.join("work.webp"), "w").unwrap();
+        std::fs::write(folder.join("work.webp"), WEBP).unwrap();
         assert_eq!(TYPES[load(&folder, "wait").unwrap().unwrap().kind], "webp");
-        std::fs::write(folder.join("wait.png"), "p").unwrap();
+        std::fs::write(folder.join("wait.png"), PNG).unwrap();
         assert_eq!(TYPES[load(&folder, "wait").unwrap().unwrap().kind], "png");
-        std::fs::write(folder.join("wait.svg"), "s").unwrap();
-        assert_eq!(load(&folder, "wait").unwrap().unwrap().bytes, b"s");
+        std::fs::write(folder.join("wait.svg"), SVG).unwrap();
+        assert_eq!(load(&folder, "wait").unwrap().unwrap().bytes, SVG);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -403,6 +598,224 @@ mod tests {
         for text in ["", "<html><svg></svg></html>", "<svgx>", "svg", "<!-- <svg>", "<!DOCTYPE svg ["] {
             assert!(!is_svg(text.as_bytes()), "{text}");
         }
+    }
+
+    fn png_of(width: u32, height: u32) -> Vec<u8> {
+        [&PNG[..16], &width.to_be_bytes(), &height.to_be_bytes()].concat()
+    }
+
+    /// One of each kind of WebP.
+    fn webps_of(width: u32, height: u32) -> [Vec<u8>; 3] {
+        let file = |kind: &[u8], body: &[u8]| [b"RIFF\0\0\0\0WEBP", kind, b"\x0a\0\0\0", body].concat();
+        let (w, h) = ((width - 1).to_le_bytes(), (height - 1).to_le_bytes());
+        let bits = ((width - 1) | (height - 1) << 14).to_le_bytes();
+        let (short, tall) = ((width as u16).to_le_bytes(), (height as u16).to_le_bytes());
+        [
+            file(b"VP8X", &[&[0x12, 0, 0, 0], &w[..3], &h[..3]].concat()),
+            file(b"VP8L", &[&[0x2f][..], &bits, &[0; 5]].concat()),
+            file(b"VP8 ", &[&[0, 0, 0, 0x9d, 0x01, 0x2a][..], &short, &tall].concat()),
+        ]
+    }
+
+    #[test]
+    fn a_picture_with_too_many_pixels_is_refused() {
+        for (width, height, fits) in [
+            (1, 1, true), (512, 300, true), (SIDE, SIDE, true), (SIDE + 1, 1, false), (1, SIDE + 1, false),
+        ] {
+            assert_eq!(png_size(&png_of(width, height)), Some((width, height)));
+            assert_eq!(check("png", png_of(width, height)).is_ok(), fits, "{width} {height}");
+            for bytes in webps_of(width, height) {
+                assert_eq!(webp_size(&bytes), Some((width, height)));
+                assert_eq!(check("webp", bytes).is_ok(), fits, "{width} {height}");
+            }
+        }
+        let error = check("png", png_of(u32::MAX, 1)).unwrap_err();
+        assert!(error.contains("4096 × 4096"), "{error}");
+        // Without a size it is no picture.
+        for bytes in [png_of(0, 1), png_of(1, 0), PNG[..23].to_vec(), PNG[..8].to_vec()] {
+            assert!(check("png", bytes).unwrap_err().contains("PNG değil"));
+        }
+        for bytes in webps_of(9, 9) {
+            assert!(check("webp", bytes[..29].to_vec()).unwrap_err().contains("WEBP değil"));
+        }
+        assert!(check("webp", [&WEBP[..12], b"ABCD", &WEBP[16..]].concat()).is_err());
+    }
+
+    fn svg(inside: &str) -> Result<Picture, String> {
+        check("svg", format!("<svg xmlns=\"http://www.w3.org/2000/svg\">{inside}</svg>").into_bytes())
+    }
+
+    #[test]
+    fn an_svg_with_a_doctype_or_entities_is_refused() {
+        for prologue in [
+            "<!DOCTYPE svg PUBLIC \"a\" \"b\">", "<!DOCTYPE svg [ <!ENTITY a \"b\"> ]>",
+            "<?xml version=\"1.0\"?><!-- x --><!DOCTYPE svg SYSTEM \"a\">",
+        ] {
+            let error = check("svg", [prologue.as_bytes(), SVG].concat()).unwrap_err();
+            assert!(error.contains("DOCTYPE"), "{error}");
+        }
+        assert!(svg("<!ENTITY a \"b\">").is_err());
+        assert!(check("svg", [b"<?xml version=\"1.0\"?>\n<!-- x -->\n", SVG].concat()).is_ok());
+    }
+
+    #[test]
+    fn an_svg_whose_uses_multiply_is_refused() {
+        // Each group holds ten of the one before.
+        let bomb = |levels: usize, prefix: &str, link: &str| -> String {
+            let group = |level: usize| match level {
+                0 => "<g id='g0'><path d='M0 0'/></g>".to_string(),
+                _ => {
+                    let one = format!("<{prefix}use {link}='#g{}'/>", level - 1);
+                    format!("<g id=\"g{level}\">{}</g>", one.repeat(10))
+                }
+            };
+            (0..=levels).map(group).collect()
+        };
+        for (prefix, link) in [("", "href"), ("", "xlink:href"), ("s:", "x:href"), ("", "x='1' href \n")] {
+            assert!(svg(&bomb(3, prefix, link)).is_ok(), "{prefix} {link}");
+            assert!(svg(&bomb(6, prefix, link)).unwrap_err().contains("<use>"), "{prefix} {link}");
+        }
+        // Many copies of something large.
+        let large = |uses: usize| {
+            format!("<g id='a'>{}</g>{}", "<path/>".repeat(999), "<use href='#a'/>".repeat(uses))
+        };
+        assert!(svg(&large(100)).is_ok());
+        assert!(svg(&large(101)).is_err());
+    }
+
+    #[test]
+    fn an_svg_whose_uses_lead_too_deep_or_in_a_circle_is_refused() {
+        let chain = |length: usize| -> String {
+            let link = |i: usize| format!("<use id='u{i}' href='#u{}'/>", i + 1);
+            (0..length).map(link).collect::<String>() + &format!("<path id='u{length}'/>")
+        };
+        assert!(svg(&chain(NESTING)).is_ok());
+        assert!(svg(&chain(NESTING + 1)).is_err());
+        assert!(svg("<g id='a'><use href='#a'/></g>").is_err());
+        assert!(svg("<g id='a'><use href='#b'/></g><g id='b'><use href='#a'/></g>").is_err());
+        // A name that is spelled so that it cannot be followed.
+        assert!(svg("<path id='a'/><use href='&#35;a'/>").is_err());
+        assert!(svg("<path id='&#97;'/><use href='#a'/>").is_err());
+        assert!(svg("<path id='R&amp;D'/>").is_ok());
+    }
+
+    #[test]
+    fn an_svg_with_plain_uses_is_accepted() {
+        for inside in [
+            "<use/>", "<use href='#yok'/>", "<use href='#yok'></use>", "<used id='a'/>",
+            "<defs><symbol id='a'><path d='M0 0'/></symbol></defs><use xlink:href='#a' x='1'/><use href=\"#a\"/>",
+            "<!-- <use href='#a'> --><style><![CDATA[ a > b { } <use ]]></style><g id='a'><g/></g><use href='#a'/>",
+        ] {
+            assert_eq!(svg(inside).map(|_| ()), Ok(()), "{inside}");
+        }
+        let many = format!("<path id='a'/>{}", "<use href='#a'/>".repeat(5000));
+        assert!(svg(&many).is_ok());
+    }
+
+    #[test]
+    fn a_bad_file_counts_as_missing() {
+        let folder = Folder::new("bad");
+        let write = |name: &str, bytes: &[u8]| std::fs::write(folder.0.join(name), bytes).unwrap();
+        let large = [PNG, &vec![0; LIMIT as usize]].concat();
+        for bad in [&b"<html>"[..], b"", &png_of(SIDE + 1, 1), &large] {
+            write("wait.png", bad);
+            // Alone, before another type, and before the picture of its work.
+            assert_eq!(load(&folder.0, "wait"), Ok(None));
+            assert!(!has_pictures(&folder.0));
+            write("wait.webp", WEBP);
+            assert_eq!(TYPES[load(&folder.0, "wait").unwrap().unwrap().kind], "webp");
+            std::fs::remove_file(folder.0.join("wait.webp")).unwrap();
+            write("work.svg", SVG);
+            assert_eq!(TYPES[load(&folder.0, "wait").unwrap().unwrap().kind], "svg");
+            std::fs::remove_file(folder.0.join("work.svg")).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_bad_mascot_gives_way_to_the_one_behind_it() {
+        let (data, installed) = (Folder::new("bad-data"), Folder::new("bad-installed"));
+        let roots = [(data.0.clone(), "Benim"), (installed.0.clone(), BUNDLED)];
+        for (root, bytes) in [(&data, &b"<html>"[..]), (&installed, SVG)] {
+            std::fs::create_dir(root.0.join("claude")).unwrap();
+            std::fs::write(root.0.join("claude/work.svg"), bytes).unwrap();
+        }
+        assert_eq!(first_name(&roots), Some(BUNDLED));
+        let shown = first_picture(roots.iter().map(|(root, _)| root), "claude", "wait");
+        assert_eq!(shown.unwrap().unwrap().bytes, SVG);
+    }
+
+    #[test]
+    fn an_added_mascot_with_a_bad_file_is_not_listed() {
+        let folder = Folder::new("bad-added");
+        let id = add(&folder.0, "Ad", &draft(&[("main", png("1"))])).unwrap();
+        let about = folder.0.join(&id).join(ABOUT);
+        let good = std::fs::read(&about).unwrap();
+        assert_eq!(list(&folder.0).len(), 1);
+        // Still JSON, but longer than it could ever get.
+        std::fs::write(&about, [&good[..], &vec![b' '; ABOUT_LIMIT as usize]].concat()).unwrap();
+        assert!(list(&folder.0).is_empty());
+        std::fs::write(&about, good).unwrap();
+        std::fs::write(folder.0.join(&id).join("work.png"), "<html>").unwrap();
+        assert!(list(&folder.0).is_empty());
+    }
+
+    #[test]
+    fn the_longest_name_fits_its_file() {
+        let folder = Folder::new("long-name");
+        // Each of these takes six bytes in JSON or four as it is.
+        for name in ["\u{10ffff}".repeat(60), "\"".repeat(60)] {
+            let id = add(&folder.0, &name, &draft(&[("main", png("1"))])).unwrap();
+            assert!(about(&folder.0, &id).is_some());
+        }
+    }
+
+    /// Makes the file of a socket. Like a link it is a reparse point, but anyone may make one.
+    fn reparse_point(path: &Path) {
+        use windows::Win32::Networking::WinSock::{
+            bind, closesocket, socket, AF_UNIX, SOCKADDR_UN, SOCK_STREAM,
+        };
+        // The standard library gets Winsock ready.
+        drop(std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+        let mut address = SOCKADDR_UN::default();
+        address.sun_family.0 = AF_UNIX;
+        for (to, from) in address.sun_path.iter_mut().zip(path.to_str().unwrap().bytes()) {
+            *to = from as _;
+        }
+        // SAFETY: the address is of the size that is given, and the socket is only used here.
+        unsafe {
+            let socket = socket(AF_UNIX.into(), SOCK_STREAM, 0).unwrap();
+            let bound = bind(socket, std::ptr::from_ref(&address).cast(), size_of_val(&address) as i32);
+            closesocket(socket);
+            assert_eq!(bound, 0);
+        }
+    }
+
+    #[test]
+    fn a_reparse_point_is_never_read() {
+        let folder = Folder::new("reparse");
+        let path = folder.0.join("work.png");
+        reparse_point(&path);
+        assert!(path.symlink_metadata().unwrap().file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0);
+        assert_eq!(stored(&path, LIMIT).unwrap(), None);
+        assert_eq!(load(&folder.0, "work"), Ok(None));
+    }
+
+    #[test]
+    fn a_link_is_no_picture() {
+        let folder = Folder::new("link");
+        let inside = folder.0.join("claude");
+        std::fs::create_dir(&inside).unwrap();
+        let target = folder.0.join("baska.png");
+        std::fs::write(&target, PNG).unwrap();
+        assert!(stored(&target, LIMIT).unwrap().is_some());
+        // A link to a file takes rights that not every user has.
+        if let Err(error) = std::os::windows::fs::symlink_file(&target, inside.join("work.png")) {
+            assert_eq!(error.raw_os_error(), Some(1314), "{error}");
+            return;
+        }
+        assert_eq!(stored(&inside.join("work.png"), LIMIT).unwrap(), None);
+        assert_eq!(load(&inside, "work"), Ok(None));
+        assert!(!has_pictures(&inside));
     }
 
     #[test]
@@ -511,15 +924,19 @@ mod tests {
         assert_eq!(config["bundle"]["resources"]["../maskot/claude/"], "maskot/claude/");
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../maskot/claude");
         for mood in MOODS.into_iter().chain(JOBS) {
-            assert!(is_svg(&std::fs::read(folder.join(format!("{mood}.svg"))).unwrap()), "{mood}");
+            let bytes = std::fs::read(folder.join(format!("{mood}.svg"))).unwrap();
+            assert_eq!(check("svg", bytes).map(|_| ()), Ok(()), "{mood}");
         }
     }
 
     #[test]
     fn the_built_in_mascots_have_a_picture_of_every_job() {
-        for (id, job) in BUILT_IN.into_iter().flat_map(|id| JOBS.map(|job| (id, job))) {
-            let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../public/{id}/{job}.svg"));
-            assert!(is_svg(&std::fs::read(file).unwrap()), "{id} {job}");
+        for id in BUILT_IN {
+            let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../public/{id}"));
+            for name in MOODS.into_iter().chain(JOBS).chain(["failed"]) {
+                let bytes = std::fs::read(folder.join(format!("{name}.svg"))).unwrap();
+                assert_eq!(check("svg", bytes).map(|_| ()), Ok(()), "{id} {name}");
+            }
         }
     }
 

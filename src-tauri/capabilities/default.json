@@ -3,7 +3,11 @@
   "identifier": "default",
   "windows": ["main"],
   "permissions": [
-    "core:default",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-available-monitors",
+    "core:window:allow-current-monitor",
+    "core:window:allow-primary-monitor",
     "allow-hitbox",
     "allow-hold",
     "allow-cross",

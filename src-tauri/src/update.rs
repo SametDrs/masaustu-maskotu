@@ -5,13 +5,15 @@ use crate::app::Link;
 use crate::hotkey::Hotkey;
 use crate::settings::{Store, Tried};
 use std::error::Error;
-use std::future::Future;
+use std::future::{poll_fn, Future};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, OnceLock};
+use std::task::Poll;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, Url};
 use tauri_plugin_updater::{UpdaterBuilder, UpdaterExt};
 
 /// How long a version is left alone after a try, in seconds.
@@ -19,6 +21,10 @@ const AGAIN: u64 = 24 * 60 * 60;
 /// The longest it may take to hear of a new version, and to fetch it.
 const LOOK: Duration = Duration::from_secs(30);
 const FETCH: Duration = Duration::from_secs(30 * 60);
+/// The most a package may have. Its signature can only be checked once all of it is in memory.
+const LARGEST: u64 = 100 * 1024 * 1024;
+/// Where packages come from: the repository, and what it was called up to 0.6.0.
+const REPOS: [&str; 2] = ["/SametDrs/masaustu-maskotu/", "/SametDrs/masaustu-yaratigi/"];
 /// How often it is checked whether updating was switched off, or whether it can go on.
 const POLL: Duration = Duration::from_millis(500);
 /// The longest it may take to clear the tray and the windows away. That waits for the UI thread,
@@ -63,6 +69,35 @@ fn builder(app: &AppHandle) -> Result<Option<UpdaterBuilder>, Box<dyn Error>> {
     Ok(Some(app.updater_builder()))
 }
 
+/// Whether a package from there may be fetched. GitHub then sends us on to where it keeps its files, so
+/// this only says who published it. The signature is checked besides.
+fn ours(url: &Url) -> bool {
+    let plain = url.port().is_none() && url.username().is_empty() && url.password().is_none();
+    let path = url.path();
+    url.scheme() == "https"
+        && url.host_str() == Some("github.com")
+        && plain
+        // Nothing of ours is written with escapes, which could hide a way out.
+        && !path.contains('%')
+        && REPOS.iter().any(|repo| path.starts_with(repo))
+}
+
+/// Counts what has come. Says whether that, or what is `announced`, is too much.
+fn too_large(come: &mut u64, piece: usize, announced: Option<u64>) -> bool {
+    *come += piece as u64;
+    (*come).max(announced.unwrap_or(0)) > LARGEST
+}
+
+/// Drops the `download`, and with it the connection, as soon as `stop` is set. `None` then.
+async fn unless_stopped<T>(stop: &AtomicBool, download: impl Future<Output = T>) -> Option<T> {
+    let mut download = pin!(download);
+    poll_fn(|context| {
+        let answer = download.as_mut().poll(context);
+        if stop.load(SeqCst) { Poll::Ready(None) } else { answer.map(Some) }
+    })
+    .await
+}
+
 fn run(app: &AppHandle) -> Result<(), Box<dyn Error>> {
     let store = app.state::<Store>();
     let wanted = || store.with(|settings| settings.update);
@@ -90,11 +125,23 @@ fn run(app: &AppHandle) -> Result<(), Box<dyn Error>> {
     if !due(store.get().tried.as_ref(), &update.version, now()) {
         return Ok(());
     }
+    // A debug build fetches from wherever its variable leads.
+    if !cfg!(debug_assertions) && !ours(&update.download_url) {
+        return Err(format!("the package is not ours: {}", update.download_url).into());
+    }
     update.timeout = Some(FETCH);
     let source = update.clone();
-    let fetch = async move { source.download(|_, _| {}, || {}).await };
+    let fetch = async move {
+        let (stop, mut come) = (AtomicBool::new(false), 0);
+        let count = |piece, announced| {
+            if too_large(&mut come, piece, announced) {
+                stop.store(true, SeqCst);
+            }
+        };
+        unless_stopped(&stop, source.download(count, || {})).await
+    };
     let Some(package) = while_on(wanted, fetch) else { return Ok(()) };
-    let package = package?;
+    let package = package.ok_or("the package is too large")??;
     let version = version.get_or_init(|| update.version.clone());
 
     let link = app.state::<Link>();
@@ -301,6 +348,77 @@ mod tests {
         };
         assert_eq!(while_on(wanted, hangs), None);
         dropped.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+
+    #[test]
+    fn a_package_is_only_fetched_from_our_repositories() {
+        let ours = |url: &str| ours(&url.parse().unwrap());
+        for url in [
+            "https://github.com/SametDrs/masaustu-maskotu/releases/download/v0.9.0/masaustu-yaratigi-setup.exe",
+            "https://github.com/SametDrs/masaustu-yaratigi/releases/download/v0.9.0/a.exe",
+            "https://github.com:443/SametDrs/masaustu-maskotu/a.exe",
+        ] {
+            assert!(ours(url), "{url}");
+        }
+        for url in [
+            "http://github.com/SametDrs/masaustu-maskotu/a.exe",
+            "https://github.com.example.org/SametDrs/masaustu-maskotu/a.exe",
+            "https://example.org/SametDrs/masaustu-maskotu/a.exe",
+            "https://raw.github.com/SametDrs/masaustu-maskotu/a.exe",
+            "https://github.com:8443/SametDrs/masaustu-maskotu/a.exe",
+            "https://github.com@example.org/SametDrs/masaustu-maskotu/a.exe",
+            "https://a:b@github.com/SametDrs/masaustu-maskotu/a.exe",
+            "https://github.com/SametDrs/masaustu-maskotu",
+            "https://github.com/SametDrs/masaustu-maskotu-2/a.exe",
+            "https://github.com/SametDrs/baska/a.exe",
+            "https://github.com/baska/masaustu-maskotu/a.exe",
+            "https://github.com/a/SametDrs/masaustu-maskotu/a.exe",
+            "https://github.com/SametDrs/masaustu-maskotu/../../baska/a.exe",
+            "https://github.com/SametDrs/masaustu-maskotu/%2e%2e/baska/a.exe",
+            "https://github.com/SametDrs/masaustu-maskotu/..%2fbaska/a.exe",
+            "file:///SametDrs/masaustu-maskotu/a.exe",
+        ] {
+            assert!(!ours(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_package_is_too_large_by_what_came_or_what_was_announced() {
+        let mut come = 0;
+        assert!(!too_large(&mut come, LARGEST as usize, None));
+        assert!(!too_large(&mut come, 0, Some(LARGEST)));
+        assert!(too_large(&mut come, 1, None));
+        assert!(too_large(&mut 0, 1, Some(LARGEST + 1)));
+        // Not by an announcement that is too small.
+        assert!(too_large(&mut come, 1, Some(5)));
+    }
+
+    #[test]
+    fn a_package_that_is_too_large_breaks_the_download_off() {
+        // Sends pieces for as long as somebody asks, like a server that never ends.
+        let endless = |stop: Arc<AtomicBool>, sent: Arc<std::sync::atomic::AtomicU64>| async move {
+            let mut come = 0;
+            loop {
+                sent.fetch_add(1, SeqCst);
+                if too_large(&mut come, 1024 * 1024, None) {
+                    stop.store(true, SeqCst);
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        let (stop, sent) = (Arc::new(AtomicBool::new(false)), Arc::default());
+        let request = endless(stop.clone(), Arc::clone(&sent));
+        let answer = while_on(|| true, async move { unless_stopped::<()>(&stop, request).await });
+        assert_eq!(answer, Some(None));
+        assert_eq!(sent.load(SeqCst), 101);
+        // One that ends in the same moment does not count either, and any other goes through.
+        let last = |large: bool| {
+            while_on(|| true, async move {
+                let stop = AtomicBool::new(false);
+                unless_stopped(&stop, async { stop.store(large, SeqCst) }).await
+            })
+        };
+        assert_eq!((last(true), last(false)), (Some(None), Some(Some(()))));
     }
 
     struct File(PathBuf);

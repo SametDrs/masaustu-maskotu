@@ -9,6 +9,8 @@ export const HOOKS: Record<Hooks, [string, string]> = {
 const BLOCKERS: Record<NonNullable<Health["blocker"]>, string> = {
   disabled: "Claude ayarındaki disableAllHooks bütün hook'ları kapatıyor",
 };
+const HTTP = "Eski hook'lar güvenli değil: uygulama kapalıyken bu bilgisayardaki başka bir kullanıcı " +
+  "Claude'a onun yerine cevap verebilir. Düzeltmek için Yeniden kur'a bas";
 
 /** `action`: what the button says; left out if that is not known. `last`: whether the last event is of
  *  interest. */
@@ -51,10 +53,10 @@ export class HookLink {
     }));
   }
 
-  private known({ hooks, blocker }: Health): Shown {
+  private known({ hooks, blocker, http }: Health): Shown {
     this.hooks = hooks;
     const [state, action] = HOOKS[hooks];
-    const more = this.failed || (blocker && BLOCKERS[blocker]);
+    const more = this.failed || [http && HTTP, blocker && BLOCKERS[blocker]].filter(Boolean).join(". ");
     const last = !this.failed && !blocker && hooks !== "missing";
     return { text: more ? `${state}. ${more}` : state, error: !!more, action, last };
   }

@@ -242,7 +242,8 @@ fn command(
     let path = usable(exe).or_else(|| usable(&shorten(exe)?));
     path.map(|path| format!("{path} {argument}")).ok_or_else(|| {
         "Uygulamanın klasör yolunda boşluk ya da özel karakter var, Antigravity onu çalıştıramaz. \
-         Uygulamayı boşluksuz bir klasöre kurup yeniden dene."
+         Uygulamayı kendi kullanıcı klasörünün içinde, yolunda boşluk olmayan bir klasöre kurup \
+         yeniden dene."
             .into()
     })
 }
@@ -601,6 +602,8 @@ mod tests {
             // The drive has no short names: the path comes back as it was.
             let error = command(exe, HOOK_ARG, |path| Some(path.into())).unwrap_err();
             assert!(error.contains("boşluk"), "{error}");
+            // Others may write to a folder elsewhere, and so exchange the program that agy runs.
+            assert!(error.contains("kendi kullanıcı klasörünün içinde"), "{error}");
             assert!(command(exe, HOOK_ARG, |_| None).is_err());
         }
     }

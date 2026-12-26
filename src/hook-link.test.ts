@@ -20,7 +20,7 @@ function fake() {
   };
   return { link, shown, next };
 }
-const health = (hooks: Health["hooks"], blocker: Health["blocker"] = null) => ({ hooks, blocker });
+const health = (hooks: Health["hooks"], blocker: Health["blocker"] = null, http = false) => ({ hooks, blocker, http });
 
 test("a_refresh_during_a_change_waits_for_it", async () => {
   const { link, shown, next } = fake();
@@ -80,4 +80,27 @@ test("a_blocker_hides_the_last_event", async () => {
   await done;
   expect(shown[0]).toMatchObject({ error: true, last: false });
   expect(shown[0].text).toContain("disableAllHooks");
+});
+
+test("old_http_hooks_are_warned_of_until_they_are_installed_again", async () => {
+  const { link, shown, next } = fake();
+  const first = link.refresh();
+  (await next("status")).answer(health("partial", null, true));
+  await first;
+  expect(shown[0]).toMatchObject({ error: true, action: "Yeniden kur", last: true });
+  expect(shown[0].text).toMatch(/^Eksik ya da eski\. .*güvenli değil.*Yeniden kur'a bas$/);
+  // Nothing was changed without the click; the click installs.
+  const done = link.press();
+  (await next("add")).answer();
+  (await next("status")).answer(health("installed"));
+  await done;
+  expect(shown[1]).toEqual({ text: "Kurulu", error: false, action: "Kaldır", last: true });
+});
+
+test("the_warning_of_old_hooks_does_not_hide_a_blocker", async () => {
+  const { link, shown, next } = fake();
+  const done = link.refresh();
+  (await next("status")).answer(health("partial", "disabled", true));
+  await done;
+  expect(shown[0].text).toMatch(/güvenli değil.*\. .*disableAllHooks/);
 });

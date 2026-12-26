@@ -43,7 +43,7 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 ## Teknik kararlar
 - Tauri + Rust; şeffaf, hep üstte pencere. Maskot, açık kart, açık menü ve işe yarayan balon dışında tıklamayı geçirir.
 - Hook'lar yalnızca `127.0.0.1` üzerindeki uygulamaya gider, kısa timeout ile. Uygulama kapalıyken Claude Code'u engellemez.
-- Claude hook'ları `command` türündedir ve `--claude-olay` ile uygulamanın kendi ileticisini çalıştırır (Samet'in isteği, 2026-12-26). Eski `http` hook'ları uygulama kapalıyken her olayda `ECONNREFUSED` hatası gösteriyordu. İletici hiçbir şey yazdırmaz, her durumda `0` ile çıkar. Eski hook'lar **Yeniden kur** ile yerinde değiştirilir; o zamana kadar çalışmayı sürdürür.
+- Claude hook'ları `command` türündedir ve `--claude-olay` ile uygulamanın kendi ileticisini çalıştırır (Samet'in isteği, 2026-12-26). Eski `http` hook'ları uygulama kapalıyken her olayda `ECONNREFUSED` hatası gösteriyordu. İletici hiçbir şey yazdırmaz, her durumda `0` ile çıkar. Eski hook'lar **Yeniden kur** ile yerinde değiştirilir; o zamana kadar çalışmayı sürdürür, ayarlar da uyarır (bkz. "Bağlantı sağlığı").
 - Olay kanalı (0.8.1): aynı bilgisayardaki başka bir kullanıcı portu uygulamadan önce açabilir ya da ona bağlanabilir. İletici bağlandıktan sonra, tek bayt yazmadan, karşı ucun sürecini Windows'a sorar: aynı kullanıcının ve kendi programının değilse, ya da emin olunamazsa hiçbir şey göndermez. Uygulama da yalnızca aynı kullanıcının süreçlerinden gelen olaya inanır, gövdeyi ondan sonra okur; ötekilere de `200 {}` döner. Kurulu iletici geliştirme derlemesiyle konuşmaz, geliştirme derlemesinin hook'u kendi yolundan kurulur.
 - Araca verilen içerik iletilmez ve saklanmaz, yerine SHA-256 özeti gider (0.8.1); yalnızca aynı istek mi diye karşılaştırılır. Eski `http` hook'larının gönderdiği içerik gelince özetlenir.
 - Gövde en çok 32 MB, aynı anda en çok 32 bağlantı, bağlantı başına 5 saniye (0.8.1). En çok 128 oturum tutulur; dolunca en çok oturumu olan süreçten, bekleyenler en sona kalacak şekilde silinir.
@@ -55,6 +55,8 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 - Otomatik kapanış (Samet'in isteği, 2026-12-26): son Claude ya da agy süreci bitince uygulama yaklaşık 3 saniye sonra kapanır. Süreçlere bakılır, `SessionEnd` olayına değil: terminal kapatılınca o olay gelmeyebilir, `/clear` ise oturumu kapatmadan gönderir. Görülmemiş "bitti" uyarısı (ertelenmiş olsa da) ve açık ayarlar penceresi kapanmayı bekletir. Maskot **Ben açana kadar gizle** ile gizliyken "bitti" uyarısı bekletmez (0.8.0): kimse göremeyeceği için uygulama hiç kapanmazdı. Elle açılan uygulama hiç oturum görmediyse açık kalır. Açılışta terminallerde çalışan oturumlar da sayılır.
 - `Stop` geldiğinde `background_tasks` içinde alt ajan gibi süren bir iş varsa "bitti" denmez. Yalnızca komut (`shell`) ya da izleyici (`monitor`) varsa denir (0.8.0, Samet'in kararı, 2026-12-26): `npm run dev` gibi hiç bitmeyen bir komut yüzünden oturum hiç "bitti" demiyordu. Karşılığında arka planda test ya da derleme sürerken de "bitti" denir. Türü bilinmeyen iş bekletir.
 - Mevcut hook'lar korunur; `settings.json` değişmeden önce yedeklenir ve Samet'in onayı alınır.
+- Her dosyanın en yeni 5 yedeği tutulur (0.8.1), çünkü yedekte gizli bilgi kalabilir. Yalnızca adı `<dosya>.yedek-<tarih-saat>` kalıbına tam uyanlar, dosya başarıyla yazıldıktan sonra silinir; başka hiçbir şeye dokunulmaz. Yazılan dosya ve yedeği, eskisinin erişim izinlerini korur; Windows izinleri vermezse klasörünkiler geçerli olur.
+- Sayfalar (0.8.1): paketteki sayfalarda içerik güvenlik ilkesi (CSP) vardır; betik ve stil yalnızca paketten, görsel paketten ya da `blob:` adresinden gelir, dışarıya bağlanılmaz. `npm run tauri dev` sayfaları Vite'tan aldığı için orada geçerli değildir. Her pencere Tauri'nin yalnızca kullandığı komutlarına izinlidir.
 - Video duraklatma: Windows medya oturumu API'si.
 
 ## agy kaynağı
@@ -76,13 +78,14 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 - Antigravity bulunamazsa ayarlardaki bağlantı satırı, CLI'sı bulunamazsa onay satırı gizlenir (0.8.0). Sonradan kurulursa ayarlar yeniden açılınca görünür. Durum okunamazsa satır kalır ve hatayı yazar.
 - Kurulum yalnızca ayarlardaki **Antigravity bağlantısı** satırından yapılır; kurulum programı sormaz. Dosya değişmeden önce yedeklenir, yabancı hook'lar korunur, geçersiz JSON'a dokunulmaz. Kaldırma programı Claude ve agy bağlantılarını birbirinden bağımsız kaldırır.
 - **Kaldır** CLI onaylarını da kaldırır; onay anahtarı bağlantı kurulmadan açılamaz.
-- Hook komutu tırnaksız yazılır, çünkü `cmd /c` üzerinden çalışır. Yolda boşluk ya da özel karakter varsa Windows'un kısa adı (8.3) kullanılır, o da yoksa kurulum açıklamayla reddedilir.
+- Hook komutu tırnaksız yazılır, çünkü `cmd /c` üzerinden çalışır. Yolda boşluk ya da özel karakter varsa Windows'un kısa adı (8.3) kullanılır, o da yoksa kurulum açıklamayla reddedilir. Açıklama, kullanıcının kendi klasörü içinde boşluksuz bir yer önerir (0.8.1): başka yerdeki bir klasöre başkaları da yazabilir.
 - Ekranda tek maskot vardır. Gösterilen uyarı ya da iş agy'ninse Havai görünür; ikisi de sakin çalışıyorsa Claude'un maskotu kalır.
 
 ## Maskot
 - Ajan başına alt klasör: `maskot/claude/`, `maskot/agy/`. agy için özgün denizanası Havai kullanılır.
 - Görseller koddan ayrı `maskot/` klasöründe durur: `sleep`, `work`, `wait`, `done`, `angry`, `sulk`. SVG, PNG (512 × 512 px, şeffaf) ya da animasyonlu WebP olabilir.
 - Eksik durumda `work` görseli kullanılır. Ayarlardan maskot seçilmediyse Claude için varsayılan, `maskot/claude/` içindeki Samet'in dosyalarıdır. Bu klasör 0.4.0'dan beri depoda ve pakettedir; silinmişse yerleşik özgün maskot Pıtır görünür.
+- Maskot klasöründeki dosyalar da eklenirkenki gibi denetlenir (0.8.1): en çok 5 MB, içerik uzantıya uygun, PNG ve WebP en çok 4096 × 4096 piksel. SVG'de `DOCTYPE` ve `ENTITY` olamaz; `<use>` en çok 100.000 öğe çoğaltabilir ve 8 kat iç içe olabilir. Bağlantı (reparse point) olan dosya okunmaz. Uymayan dosya hiç yokmuş gibi sayılır; `work` görseli uymayan eklenmiş maskot bu yüzden listede görünmez, dosyaları silinmez.
 - Zıplama, sallanma, `z`, `!`, `?`, `×` ve tik işaretlerini uygulama ekler; görselin içinde olmaz.
 - Yapılan işin görselleri (0.7.0): `read`, `edit`, `run`, `web`. Claude, Pıtır ve Havai'de vardır. Olmayan maskotta `work` görseli kalır; ayarlarda bunlar için yükleme yeri yoktur.
 - Hata yüzü (`failed`) yalnızca yerleşik maskotlarda vardır; eklenen maskotlarda `wait` görseli kullanılır.
@@ -284,6 +287,7 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
 - Yalnızca kaynak ve zaman bellekte tutulur. Proje adı, araç, komut ve yol gösterilmez, hiçbiri diske yazılmaz.
 - Kullanıcının Claude ayarında `disableAllHooks` açıksa bu söylenir. Uygulama bu ayarı değiştirmez. Proje ve yönetici ayarları görülemez.
 - `CLAUDE_CONFIG_DIR` ayarlıysa hook'lar oradaki `settings.json` dosyasına kurulur. Kaldırma hem orayı hem `~/.claude` klasörünü temizler.
+- Eski `http` hook'ları güvenli değildir: uygulama kapalıyken bilgisayardaki başka bir kullanıcı portu açıp Claude Code'a cevap verebilir. Kullanılan dosyada ya da `~/.claude/settings.json` içinde varsa ayarlar bunu söyler ve **Yeniden kur** düğmesini gösterir (0.8.1). Dosyalar bakarken yalnızca okunur. **Yeniden kur** kullanılan dosyayı, `~/.claude` içindekini de yalnızca orada eski `http` hook'u varsa düzeltir.
 - Hook kurma ve kaldırma tepsi menüsünde yer almaz, yalnızca Ayarlar'dadır. Kurulum programının komut satırı seçenekleri kalır.
 
 ## İlk tanışma
@@ -374,6 +378,7 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
 - Koşullara kurulum programı başlamadan hemen önce bir kez daha bakılır; bu arada bir şey çıktıysa kurulumdan vazgeçilir ve yeniden beklenir. Bu son bakıştan uygulamanın kapanmasına kadar geçen kısa sürede gelen olay kaybolur.
 - Beklerken **Otomatik güncelle** kapatılırsa inen paket atılır; yeniden açılırsa sonraki açılışta bakılır.
 - Tauri'nin imzalı güncelleyicisi kullanılır: yalnızca Samet'in gizli anahtarıyla imzalanmış paket kurulur. Gizli anahtar depoya girmez. Kaybolursa kurulu uygulamalar bir daha kendiliğinden güncellenemez.
+- Paket yalnızca `https://github.com` üzerindeki `SametDrs/masaustu-maskotu` ya da `SametDrs/masaustu-yaratigi` deposundan istenir, 100 MB'ı aşarsa indirme kesilir (0.8.1). GitHub'ın dosya sunucusuna yönlendirmesi izlenir. Geliştirme derlemesi depoya bakmaz.
 - Bir sürüm kurulamazsa aynı sürüm 24 saat boyunca yeniden denenmez; yoksa uygulama durmadan kapanıp açılırdı. Vazgeçilen kurulum deneme sayılmaz.
 - GitHub'a sürüm dosyası isteğinden başka bir şey gönderilmez: oturum, proje ve ayar bilgisi gitmez. Sunucu yine yalnızca `127.0.0.1` dinler.
 - Ayarlar'da **Otomatik güncelle** anahtarı, varsayılan açık. Kapalıyken uygulama internete hiç bağlanmaz. Ayar dosyası bozuksa ya da okunamıyorsa anahtar kapalı sayılır.

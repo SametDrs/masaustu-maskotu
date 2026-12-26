@@ -8,8 +8,14 @@ use serde_json::{json, Map, Value};
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
+use windows::core::PCWSTR;
+use windows::Win32::Security::{
+    GetFileSecurityW, SetFileSecurityW, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
 /// The events the app listens to, each with its matcher and whether it is told in the background, so
@@ -90,7 +96,8 @@ pub fn blocker(json: &str) -> Result<Option<Blocker>, String> {
 }
 
 /// Versions before 0.4.0 let Claude Code call the app itself. While the app was closed, every one of
-/// those hooks showed an error.
+/// those hooks showed an error. Worse, any other user of the computer can then take the port, read what
+/// Claude Code sends and answer it, even with a permission.
 fn url() -> String {
     format!("http://127.0.0.1:{}/claude", server::PORT)
 }
@@ -176,7 +183,10 @@ fn add(root: &mut Map<String, Value>, exe: &Path) -> Result<(), String> {
             same && (is_old(hook) || is_command(hook, exe, CLAUDE_ARG))
         })?;
     }
-    put(hooks, START, Some("startup|resume"), ours(START_ARG), |_, hook| is_command(hook, exe, START_ARG))
+    put(hooks, START, Some("startup|resume"), ours(START_ARG), |_, hook| is_command(hook, exe, START_ARG))?;
+    // One under an event we do not listen to has nothing to take its place.
+    take_out(hooks, is_old);
+    Ok(())
 }
 
 /// Adds `ours` in a group of its own, unless there is a hook that is `known` to be it, by the matcher
@@ -218,10 +228,18 @@ fn put(
     Ok(())
 }
 
-/// Also drops whatever is left empty by taking our hooks out. `retain` keeps the key order.
 fn remove(root: &mut Map<String, Value>, exe: &Path) -> Result<(), String> {
     check(root)?;
     let Some(hooks) = root.get_mut("hooks").and_then(Value::as_object_mut) else { return Ok(()) };
+    if take_out(hooks, |hook| is_ours(hook, exe)) && hooks.is_empty() {
+        root.retain(|key, _| key != "hooks");
+    }
+    Ok(())
+}
+
+/// Takes out the hooks that are `ours`, and whatever is left empty by that. Returns whether there were
+/// any. `retain` keeps the key order.
+fn take_out(hooks: &mut Map<String, Value>, ours: impl Fn(&Value) -> bool) -> bool {
     let mut removed_any = false;
     hooks.retain(|_, groups| {
         let Some(groups) = groups.as_array_mut() else { return true };
@@ -231,7 +249,7 @@ fn remove(root: &mut Map<String, Value>, exe: &Path) -> Result<(), String> {
                 return true;
             };
             let count = list.len();
-            list.retain(|hook| !is_ours(hook, exe));
+            list.retain(|hook| !ours(hook));
             let cut = list.len() < count;
             removed |= cut;
             !(cut && list.is_empty())
@@ -239,10 +257,18 @@ fn remove(root: &mut Map<String, Value>, exe: &Path) -> Result<(), String> {
         removed_any |= removed;
         !(removed && groups.is_empty())
     });
-    if removed_any && hooks.is_empty() {
-        root.retain(|key, _| key != "hooks");
-    }
-    Ok(())
+    removed_any
+}
+
+/// Whether an `http` hook of ours is in `json`. What cannot be read has none.
+fn has_old(json: &str) -> bool {
+    let mut found = false;
+    let _ = rewrite(json, |root| {
+        let hooks = root.get_mut("hooks").and_then(Value::as_object_mut);
+        found = hooks.is_some_and(|hooks| take_out(hooks, is_old));
+        Ok(())
+    });
+    found
 }
 
 /// The user's Claude Code settings.
@@ -282,8 +308,22 @@ fn unchanged(reason: String) -> String {
     format!("settings.json değiştirilmedi. {reason}")
 }
 
+/// Also replaces the `http` hooks in the default file, if there are any: Claude Code still reads them
+/// where it is started without `CLAUDE_CONFIG_DIR`.
 fn add_in(files: &Files, exe: &Path) -> Result<(), String> {
-    update_file(&files.used, |json| add_hooks(json, exe)).map(|_| ()).map_err(unchanged)
+    let add = |path: &Path| update_file(path, |json| add_hooks(json, exe));
+    add(&files.used).map_err(unchanged)?;
+    if old_in_default(files) {
+        let failed = |reason| format!("{} değiştirilmedi. {reason}", files.default.display());
+        add(&files.default).map_err(failed)?;
+    }
+    Ok(())
+}
+
+/// Whether the default file is another one and has `http` hooks of ours. Only reads.
+fn old_in_default(files: &Files) -> bool {
+    !same(&files.used, &files.default)
+        && read(&files.default).is_ok_and(|json| json.is_some_and(|json| has_old(&json)))
 }
 
 /// Also cleans the default file: the hooks may be older than `CLAUDE_CONFIG_DIR`. An error in one
@@ -315,6 +355,8 @@ fn same(a: &Path, b: &Path) -> bool {
 pub struct Health {
     pub hooks: Hooks,
     blocker: Option<Blocker>,
+    /// Some are `http` hooks, in either file. Never replaced without the user's click.
+    http: bool,
 }
 
 /// The state of our hooks in the user's Claude Code settings.
@@ -325,7 +367,13 @@ pub fn settings_status() -> Result<Health, String> {
 
 fn status_in(files: &Files, exe: &Path) -> Result<Health, String> {
     let json = read(&files.used)?.unwrap_or_default();
-    Ok(Health { hooks: status(&json, exe)?, blocker: blocker(&json)? })
+    let (hooks, elsewhere) = (status(&json, exe)?, old_in_default(files));
+    Ok(Health {
+        // Then there is something to install again, whatever is in the file that is used.
+        hooks: if elsewhere { Hooks::Partial } else { hooks },
+        blocker: blocker(&json)?,
+        http: elsewhere || has_old(&json),
+    })
 }
 
 /// `None` if there is no such file.
@@ -339,7 +387,7 @@ pub(crate) fn read(path: &Path) -> Result<Option<String>, String> {
 
 /// Applies `change` to the file at `path`; a missing file counts as empty. Returns whether the file
 /// was written. An existing file is first copied next to itself, and on any error it stays as it was.
-/// So does one that another program changed meanwhile.
+/// So does one that another program changed meanwhile. Of the copies the newest `BACKUPS` are kept.
 pub fn update_file(
     path: &Path,
     change: impl Fn(&str) -> Result<String, String>,
@@ -367,15 +415,19 @@ pub fn update_file(
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder).map_err(|e| format!("Klasör oluşturulamadı ({e})."))?;
     }
-    if let Some(old) = &old {
-        backup(&path, old, &stamp()).map_err(|e| format!("Yedek alınamadı ({e})."))?;
-    }
+    let copy = match &old {
+        Some(old) => Some(backup(&path, old, &stamp()).map_err(|e| format!("Yedek alınamadı ({e})."))?),
+        None => None,
+    };
     let unchanged = || read(&path).is_ok_and(|now| now == old);
     let replaced = replace_if(&path, &new, unchanged);
     if !replaced.map_err(|e| format!("Dosya yazılamadı ({e})."))? {
         return Err("Dosya bu sırada başka bir program tarafından değiştirildi, üzerine \
                     yazılmadı. Yeniden dene."
             .into());
+    }
+    if let Some(copy) = copy {
+        prune(&path, &copy);
     }
     Ok(true)
 }
@@ -395,9 +447,39 @@ pub(crate) fn sibling(path: &Path, suffix: &str) -> PathBuf {
     name.into()
 }
 
-/// Writes a new file; removes it again if that fails halfway. Never overwrites.
-fn create(path: &Path, text: &str) -> std::io::Result<()> {
-    let mut file = File::create_new(path)?;
+/// Who may do what with a file, or `None` if Windows does not tell.
+fn access(path: &[u16]) -> Option<Vec<u8>> {
+    let (what, name) = (DACL_SECURITY_INFORMATION.0, PCWSTR(path.as_ptr()));
+    let mut size = 0;
+    // SAFETY: the name is terminated, and nothing is written but the size.
+    let _ = unsafe { GetFileSecurityW(name, what, None, 0, &mut size) };
+    let mut found = vec![0; size as usize];
+    let to = PSECURITY_DESCRIPTOR(found.as_mut_ptr().cast());
+    // SAFETY: as above, and the buffer is as large as it says.
+    let told = unsafe { GetFileSecurityW(name, what, Some(to), size, &mut size) };
+    (size > 0 && told.as_bool()).then_some(found)
+}
+
+/// Gives a new file the access rights of `like`. By itself it takes those of the folder, which may let
+/// more people read it. Where that does not work it stays that way.
+fn share_like(path: &Path, like: &Path) {
+    let wide = |path: &Path| path.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
+    let (path, like) = (wide(path), wide(like));
+    let Some(mut rights) = access(&like).filter(|rights| access(&path).as_ref() != Some(rights)) else {
+        return;
+    };
+    // `SE_DACL_AUTO_INHERITED` in the control bits only gets there if `SE_DACL_AUTO_INHERIT_REQ` asks.
+    rights[3] |= (rights[3] & 0x04) >> 2;
+    let from = PSECURITY_DESCRIPTOR(rights.as_mut_ptr().cast());
+    // SAFETY: the name is terminated and the rights are as Windows gave them.
+    let _ = unsafe { SetFileSecurityW(PCWSTR(path.as_ptr()), DACL_SECURITY_INFORMATION, from) };
+}
+
+/// Writes a new file with the access rights of `like`, if that is there; removes it again if that fails
+/// halfway. Never overwrites. Until it is closed nobody else can open it.
+fn create(path: &Path, text: &str, like: &Path) -> std::io::Result<()> {
+    let mut file = File::options().write(true).create_new(true).share_mode(0).open(path)?;
+    share_like(path, like);
     let written = file.write_all(text.as_bytes()).and_then(|()| file.sync_all());
     drop(file);
     if written.is_err() {
@@ -406,18 +488,59 @@ fn create(path: &Path, text: &str) -> std::io::Result<()> {
     written
 }
 
-/// Two backups in the same second get a number, so neither is lost.
-fn backup(path: &Path, text: &str, stamp: &str) -> std::io::Result<()> {
+/// Returns where the backup is. Two in the same second get a number, so neither is lost.
+fn backup(path: &Path, text: &str, stamp: &str) -> std::io::Result<PathBuf> {
     let mut number = 1;
     loop {
         let suffix = match number {
             1 => format!(".yedek-{stamp}"),
             n => format!(".yedek-{stamp}-{n}"),
         };
-        match create(&sibling(path, &suffix), text) {
-            Err(error) if error.kind() == ErrorKind::AlreadyExists && number < 100 => number += 1,
-            result => return result,
+        let copy = sibling(path, &suffix);
+        match create(&copy, text, path) {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists && number < LAST => number += 1,
+            result => return result.map(|()| copy),
         }
+    }
+}
+
+/// The highest number of a backup.
+const LAST: u32 = 100;
+/// How many backups of a file are kept. Each may hold what the user has secret in it.
+const BACKUPS: usize = 5;
+
+/// The time and the number in `name`, if `backup` can have made it for `file`.
+fn backup_of(name: &str, file: &str) -> Option<(String, u32)> {
+    let rest = name.strip_prefix(file)?.strip_prefix(".yedek-")?;
+    let (stamp, number) = rest.split_at_checked("YYYYMMDD-hhmmss".len())?;
+    let written = stamp.bytes().enumerate().all(|(i, b)| if i == 8 { b == b'-' } else { b.is_ascii_digit() });
+    let number = match number {
+        "" => 1,
+        _ => number
+            .strip_prefix('-')?
+            .parse()
+            .ok()
+            .filter(|n| (2..=LAST).contains(n) && number == format!("-{n}"))?,
+    };
+    written.then(|| (stamp.into(), number))
+}
+
+/// Deletes the oldest backups of the file at `path`. `newest` was just made and stays, whatever the
+/// clock said. What cannot be deleted is left for the next time.
+fn prune(path: &Path, newest: &Path) {
+    let (Some(folder), Some(file)) = (path.parent(), path.file_name().and_then(|name| name.to_str())) else {
+        return;
+    };
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    let mut old: Vec<_> = entries
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .filter(|entry| Some(entry.file_name().as_os_str()) != newest.file_name())
+        .filter_map(|entry| Some((backup_of(entry.file_name().to_str()?, file)?, entry.path())))
+        .collect();
+    old.sort();
+    old.truncate((old.len() + 1).saturating_sub(BACKUPS));
+    for (_, path) in old {
+        let _ = fs::remove_file(path);
     }
 }
 
@@ -431,7 +554,7 @@ fn replace_if(path: &Path, text: &str, ready: impl FnOnce() -> bool) -> std::io:
     let temporary = sibling(path, &format!(".gecici-{}", std::process::id()));
     // Writers take turns, so one that is already there was left behind.
     let _ = fs::remove_file(&temporary);
-    create(&temporary, text)?;
+    create(&temporary, text, path)?;
     let renamed = if ready() { fs::rename(&temporary, path).map(|()| true) } else { Ok(false) };
     if !matches!(renamed, Ok(true)) {
         let _ = fs::remove_file(&temporary);
@@ -605,6 +728,66 @@ mod tests {
         assert_eq!(after["hooks"]["Stop"], json!([{ "hooks": [event_hook(EXE), echo] }]));
         // Taking them out works without replacing them first.
         assert_eq!(parse(&remove_ours(SPIKE).unwrap()), json!({}));
+    }
+
+    #[test]
+    fn an_old_http_hook_is_found_and_replaced_wherever_it_is() {
+        assert!(has_old(SPIKE) && has_old(&format!("\u{feff}{SPIKE}")));
+        for none in ["", "{}", "[]", "{ bozuk", USER, "{\"hooks\": []}", &working().to_string()] {
+            assert!(!has_old(none), "{none}");
+        }
+        // Under events that we have no hook for, or another kind of hook.
+        let old = json!({ "type": "http", "url": url(), "timeout": 2 });
+        let echo = json!({ "type": "command", "command": "echo" });
+        for event in ["Notification", "SessionStart"] {
+            let settings = json!({ "hooks": { event: [{ "hooks": [old] }, { "hooks": [old, echo] }] } }).to_string();
+            assert!(has_old(&settings));
+            assert_eq!(status(&settings, Path::new(EXE)), Ok(Hooks::Partial));
+            let new = add_ours(&settings).unwrap();
+            assert!(!has_old(&new), "{event}");
+            assert_eq!(parse(&new)["hooks"][event][0], json!({ "hooks": [echo] }));
+            assert_eq!(status(&new, Path::new(EXE)), Ok(Hooks::Installed));
+        }
+    }
+
+    #[test]
+    fn old_http_hooks_are_told_in_both_files_and_only_replaced_when_asked() {
+        let exe = Path::new(EXE);
+        let ours = add_ours(USER).unwrap();
+        for (used, default) in [(SPIKE, None), (&ours, Some(SPIKE)), ("{}", Some(SPIKE)), (SPIKE, Some(SPIKE))] {
+            let folder = Folder::new("http");
+            let files = two_files(&folder);
+            write(&files.used, used);
+            if let Some(default) = default {
+                write(&files.default, default);
+            }
+            let warned = Health { hooks: Hooks::Partial, blocker: None, http: true };
+            assert_eq!(status_in(&files, exe), Ok(warned));
+            // Looking has changed nothing and left nothing behind.
+            assert_eq!(fs::read_to_string(&files.used).unwrap(), used);
+            assert_eq!(read(&files.default).unwrap().as_deref(), default);
+            assert_eq!(fs::read_dir(files.used.parent().unwrap()).unwrap().count(), 1);
+
+            assert_eq!(add_in(&files, exe), Ok(()));
+            assert_eq!(status_in(&files, exe), Ok(Health { hooks: Hooks::Installed, blocker: None, http: false }));
+            match default {
+                Some(_) => assert_eq!(parse(&fs::read_to_string(&files.default).unwrap()), working()),
+                None => assert!(!files.default.exists()),
+            }
+        }
+    }
+
+    #[test]
+    fn a_default_file_without_http_hooks_is_left_alone() {
+        let exe = Path::new(EXE);
+        for default in [USER, "{ bozuk", &before_tools(USER)] {
+            let folder = Folder::new("http-none");
+            let files = two_files(&folder);
+            write(&files.default, default);
+            assert_eq!(status_in(&files, exe), Ok(Health { hooks: Hooks::Missing, blocker: None, http: false }));
+            assert_eq!(add_in(&files, exe), Ok(()));
+            assert_eq!(fs::read_to_string(&files.default).unwrap(), default);
+        }
     }
 
     #[test]
@@ -782,10 +965,10 @@ mod tests {
         let (files, exe) = (two_files(&folder), Path::new(EXE));
         let old = before_tools(USER);
         write(&files.used, &old);
-        assert_eq!(status_in(&files, exe), Ok(Health { hooks: Hooks::Partial, blocker: None }));
+        assert_eq!(status_in(&files, exe), Ok(Health { hooks: Hooks::Partial, blocker: None, http: false }));
         assert_eq!(fs::read_to_string(&files.used).unwrap(), old);
         assert_eq!(add_in(&files, exe), Ok(()));
-        assert_eq!(status_in(&files, exe), Ok(Health { hooks: Hooks::Installed, blocker: None }));
+        assert_eq!(status_in(&files, exe), Ok(Health { hooks: Hooks::Installed, blocker: None, http: false }));
         let once = fs::read_to_string(&files.used).unwrap();
         assert_eq!(add_in(&files, exe), Ok(()));
         assert_eq!(fs::read_to_string(&files.used).unwrap(), once);
@@ -953,7 +1136,7 @@ mod tests {
         assert_eq!(remove_in(&files, exe), Ok(()));
         assert!(folder.names().is_empty());
 
-        let health = |hooks| Ok(Health { hooks, blocker: None });
+        let health = |hooks| Ok(Health { hooks, blocker: None, http: false });
         assert_eq!(status_in(&files, exe), health(Hooks::Missing));
         assert_eq!(add_in(&files, exe), Ok(()));
         assert_eq!(folder.names(), ["ayar"]);
@@ -1061,5 +1244,114 @@ mod tests {
         fs::create_dir(sibling(&path, &format!(".gecici-{}", std::process::id()))).unwrap();
         assert!(update_file(&path, add_ours).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), USER);
+    }
+
+    #[test]
+    fn only_names_that_a_backup_can_have_are_taken_for_one() {
+        let of = |name: &str| backup_of(name, "settings.json");
+        assert_eq!(of("settings.json.yedek-20260102-030405"), Some(("20260102-030405".into(), 1)));
+        assert_eq!(of("settings.json.yedek-20260102-030405-12"), Some(("20260102-030405".into(), 12)));
+        assert_eq!(of("settings.json.yedek-20260102-030405-100"), Some(("20260102-030405".into(), 100)));
+        assert!(backup_of(&format!("a.yedek-{}", stamp()), "a").is_some());
+        for name in [
+            "settings.json", "settings.json.yedek-", "settings.json.yedek-20260102", "settings.json.yedek",
+            "settings.json.yedek-20260102-03040", "settings.json.yedek-20260102-0304056",
+            "settings.json.yedek-20260102_030405", "settings.json.yedek-2026010a-030405",
+            "settings.json.yedek-20260102-030405-", "settings.json.yedek-20260102-030405-1",
+            "settings.json.yedek-20260102-030405-02", "settings.json.yedek-20260102-030405-+2",
+            "settings.json.yedek-20260102-030405-101", "settings.json.yedek-20260102-030405-2-3",
+            "settings.json.yedek-20260102-030405.txt", "settings.json.yedek-20260102-030405 (1)",
+            "settings.local.json.yedek-20260102-030405", "a.settings.json.yedek-20260102-030405",
+            "settings.json.yedek-20260102-03040ğ", "settings.json.bak-20260102-030405",
+        ] {
+            assert_eq!(of(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn only_the_newest_of_our_backups_are_kept() {
+        let folder = Folder::new("prune");
+        let path = folder.0.join("settings.json");
+        let put = |name: &str| fs::write(folder.0.join(name), name).unwrap();
+        put("settings.json");
+        let day = |day: u32| format!("settings.json.yedek-202001{day:02}-000000");
+        (1..=6).for_each(|n| put(&day(n)));
+        // By number and not by letter.
+        let numbered = |n: u32| format!("{}-{n}", day(6));
+        [2, 9, 10].iter().for_each(|n| put(&numbered(*n)));
+        let mut foreign = vec![
+            "hooks.json.yedek-20200101-000000", "settings.json.yedek-20200101-000000.txt",
+            "settings.json.yedek-20200101-000000-son", "settings.json.yedek-eski",
+        ];
+        foreign.iter().for_each(|name| put(name));
+        foreign.push("settings.json.yedek-20190101-000000");
+        fs::create_dir(folder.0.join(foreign[4])).unwrap();
+
+        // Made now, by a clock that is far behind.
+        let newest = backup(&path, "x", "20010101-000000").unwrap();
+        prune(&path, &newest);
+        let mut kept: Vec<String> = foreign.iter().map(|name| name.to_string()).collect();
+        kept.extend(["settings.json".into(), "settings.json.yedek-20010101-000000".into(), day(6)]);
+        kept.extend([2, 9, 10].map(numbered));
+        kept.sort();
+        assert_eq!(folder.names(), kept);
+    }
+
+    #[test]
+    fn changing_a_file_again_and_again_leaves_five_backups() {
+        let folder = Folder::new("many");
+        let path = folder.0.join("settings.json");
+        fs::write(&path, "0").unwrap();
+        for i in 1..=8 {
+            assert_eq!(update_file(&path, |_| Ok(i.to_string())), Ok(true));
+            assert_eq!(folder.names().len(), 1 + BACKUPS.min(i));
+        }
+        // What was there right before the last change is among them.
+        let texts = folder.names().into_iter().map(|name| fs::read_to_string(folder.0.join(name)).unwrap());
+        assert!(texts.into_iter().any(|text| text == "7"));
+    }
+
+    #[test]
+    fn a_change_that_fails_deletes_no_backup() {
+        let folder = Folder::new("prune-fail");
+        let path = folder.0.join("settings.json");
+        fs::write(&path, USER).unwrap();
+        (1..=7).for_each(|n| fs::write(sibling(&path, &format!(".yedek-2020010{n}-000000")), "").unwrap());
+        let result = update_file(&path, |json| {
+            fs::write(&path, "{}").unwrap();
+            add_ours(json)
+        });
+        assert!(result.is_err());
+        assert_eq!(folder.names().len(), 9);
+    }
+
+    #[test]
+    fn the_file_and_its_backup_keep_who_may_open_it() {
+        let folder = Folder::new("rights");
+        let path = folder.0.join("settings.json");
+        let rights = |path: &Path| {
+            let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+            access(&wide).unwrap()
+        };
+        fs::write(&path, USER).unwrap();
+        let inherited = rights(&path);
+        // One more beside those of the folder, and then only its owner.
+        for (change, times) in [(&["/deny", "*S-1-5-32-546:W"][..], 1), (&["/inheritance:r", "/grant:r", "*S-1-3-4:F"], 2)] {
+            let set = std::process::Command::new("icacls").arg(&path).args(change).output();
+            assert!(set.unwrap().status.success());
+            let own = rights(&path);
+            assert_ne!(own, inherited);
+            let edit = |json: &str| Ok(format!("{json} "));
+            assert_eq!(update_file(&path, edit), Ok(true));
+            assert_eq!(fs::read_to_string(&path).unwrap(), format!("{USER}{}", " ".repeat(times)));
+            assert_eq!(rights(&path), own);
+            let backups: Vec<_> = folder.names().into_iter().filter(|name| name.contains(".yedek-")).collect();
+            assert_eq!(backups.len(), times);
+            assert!(backups.iter().any(|name| rights(&folder.0.join(name)) == own));
+        }
+        // A new file has those of the folder, as ever.
+        let new = folder.0.join("yeni.json");
+        assert_eq!(update_file(&new, add_ours), Ok(true));
+        assert_eq!(rights(&new), inherited);
     }
 }

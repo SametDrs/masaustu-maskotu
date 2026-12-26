@@ -4,8 +4,9 @@ import { fileUrl, unpack, type Picture } from "./mascot";
 import type { Settings } from "./settings";
 
 export type Hooks = "installed" | "missing" | "partial";
-/** `blocker`: what in the user's Claude settings stops our hooks. */
-export type Health = { hooks: Hooks; blocker: "disabled" | null };
+/** `blocker`: what in the user's Claude settings stops our hooks. `http`: some are of the old kind, which
+ *  another user of the computer can answer while the app is closed. */
+export type Health = { hooks: Hooks; blocker: "disabled" | null; http: boolean };
 /** Whole seconds since the last event of each, null if there was none since the app started. */
 export type LastEvents = { claude: number | null; agy: number | null };
 /** `blocked`: the user has a status line of their own. `absent`: Antigravity, or its CLI, is not there. */

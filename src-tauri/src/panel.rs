@@ -466,6 +466,54 @@ mod tests {
     use crate::settings::Tried;
 
     #[test]
+    fn the_pages_load_nothing_from_elsewhere() {
+        let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let security = &config["app"]["security"];
+        let policy = security["csp"].as_str().unwrap();
+        let of = |name: &str| policy.split("; ").find_map(|one| one.strip_prefix(name)?.strip_prefix(' '));
+        for name in ["default-src", "object-src", "frame-src", "base-uri", "form-action", "frame-ancestors"] {
+            assert_eq!(of(name), Some("'none'"), "{name}");
+        }
+        assert_eq!([of("script-src"), of("style-src")], [Some("'self'"); 2]);
+        assert_eq!(of("img-src"), Some("'self' blob:"));
+        assert_eq!(of("connect-src"), Some("ipc: http://ipc.localhost"));
+        // Tauri keeps adding to it what its own scripts need.
+        assert!(security.get("dangerousDisableAssetCspModification").is_none());
+    }
+
+    /// The commands of Tauri itself. Those of the app are named one by one anyway.
+    #[test]
+    fn the_pages_may_only_do_with_tauri_what_they_do() {
+        let core = |text: &str| -> Vec<String> {
+            let capability: serde_json::Value = serde_json::from_str(text).unwrap();
+            let all = capability["permissions"].as_array().unwrap().iter();
+            all.map(|one| one.as_str().unwrap().into()).filter(|one: &String| one.contains(':')).collect()
+        };
+        let events = ["core:event:allow-listen", "core:event:allow-unlisten"];
+        assert_eq!(core(include_str!("../capabilities/settings.json")), events);
+        let monitors = [
+            "core:window:allow-available-monitors", "core:window:allow-current-monitor",
+            "core:window:allow-primary-monitor",
+        ];
+        assert_eq!(core(include_str!("../capabilities/default.json")), [&events[..], &monitors].concat());
+        // What the pages take from the packages of Tauri. More of it may need a permission here.
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src");
+        let mut used = std::collections::BTreeSet::new();
+        for file in std::fs::read_dir(folder).unwrap() {
+            let text = std::fs::read_to_string(file.unwrap().path()).unwrap();
+            let imports = text.lines().filter(|line| line.starts_with("import"));
+            used.extend(imports.filter(|line| line.contains("@tauri-apps/")).map(str::to_owned));
+        }
+        assert_eq!(used.into_iter().collect::<Vec<_>>(), [
+            r#"import { availableMonitors, currentMonitor, primaryMonitor } from "@tauri-apps/api/window";"#,
+            r#"import { invoke } from "@tauri-apps/api/core";"#,
+            r#"import { invoke, isTauri } from "@tauri-apps/api/core";"#,
+            r#"import { isTauri } from "@tauri-apps/api/core";"#,
+            r#"import { listen } from "@tauri-apps/api/event";"#,
+        ]);
+    }
+
+    #[test]
     fn only_an_offered_helper_limit_is_accepted() {
         let check = |text: &str| check_helpers(serde_json::from_str::<Change>(text).unwrap().helpers);
         for text in ["{}", r#"{"helpers": 0}"#, r#"{"helpers": 8}"#, r#"{"helpers": 255}"#] {

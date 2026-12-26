@@ -1,26 +1,27 @@
 import { expect, test } from "vitest";
 import { burst, Celebration, LASTS } from "./confetti";
 
-const done = { mood: "done", stage: "bubble", alert: 3 } as const;
+const done = { mood: "done", stage: "bubble" } as const;
+const long = { finish: 3, seconds: 601 };
 
 test("a_long_job_is_celebrated_once", () => {
   const party = new Celebration();
-  expect(party.due(done, true, 601)).toBe(true);
-  expect(party.due(done, true, 601)).toBe(false);
-  expect(party.due({ ...done, stage: "center" }, true, 601)).toBe(false);
-  expect(party.due({ ...done, alert: 9 }, true, 601)).toBe(true);
-  expect(party.due(done, true, 601)).toBe(false);
+  expect(party.due(done, true, long)).toBe(true);
+  expect(party.due(done, true, long)).toBe(false);
+  expect(party.due({ ...done, stage: "center" }, true, { ...long })).toBe(false);
+  expect(party.due(done, true, { ...long, finish: 9 })).toBe(true);
+  expect(party.due(done, true, long)).toBe(false);
 });
 
 test("only_a_shown_success_of_more_than_ten_minutes", () => {
   const party = new Celebration();
-  expect(party.due(done, true, 600)).toBe(false);
-  expect(party.due(done, true, null)).toBe(false);
-  expect(party.due({ ...done, mood: "failed" }, true, 3600)).toBe(false);
-  expect(party.due({ ...done, stage: "calm" }, true, 3600)).toBe(false);
-  expect(party.due(done, false, 3600)).toBe(false);
+  expect(party.due(done, true, { ...long, seconds: 600 })).toBe(false);
+  expect(party.due(done, true, null)).toBe(false); // also while the screen is locked
+  expect(party.due({ ...done, mood: "failed" }, true, long)).toBe(false);
+  expect(party.due({ ...done, stage: "calm" }, true, long)).toBe(false);
+  expect(party.due(done, false, long)).toBe(false); // still on its way in
   // Shown after all.
-  expect(party.due(done, true, 3600)).toBe(true);
+  expect(party.due(done, true, long)).toBe(true);
 });
 
 test("the_pieces_are_removed_afterwards", () => {

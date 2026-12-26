@@ -7,7 +7,7 @@ import { type Arrival, Crossing, LATE, PATIENCE } from "./crossing";
 import { Drag, POKE_SLOP } from "./drag";
 import { fliesOn, type Flight, fly, onward, Throw, thrown } from "./flight";
 import { homeOn, Homes } from "./homes";
-import { burst, Celebration } from "./confetti";
+import { burst, Celebration, type Worked } from "./confetti";
 import { kindOf, knock } from "./knock";
 import { latest } from "./latest";
 import { AWAKE_FOR, type Occasion, Shake, Speaker, wakeAfter } from "./lines";
@@ -28,7 +28,7 @@ import {
 } from "./surroundings";
 
 type View = { agent: "claude" | "agy"; mood: Mood; stage: Stage; text: string; question: boolean; session: string | null; alert: number };
-type Payload = { view: View; visible: boolean; helpers?: number; quiet?: boolean; muted?: boolean; hint?: string | null; worked?: number | null; summary?: string | null; returns?: number };
+type Payload = { view: View; visible: boolean; helpers?: number; quiet?: boolean; muted?: boolean; hint?: string | null; worked?: Worked | null; summary?: string | null; returns?: number };
 
 const element = (id: string) => document.getElementById(id)!;
 const creature = element("creature");
@@ -371,6 +371,13 @@ function company() {
 
 const celebration = new Celebration();
 
+/** Throws confetti for a long job, once the creature stands where the alert has it, or paces there. */
+function celebrate() {
+  const there = current.visible && !airborne() && !drag.active && !peeking && (arrived() || pacing !== undefined);
+  if (reducedMotion.matches || !celebration.due(current.view, there, current.worked)) return;
+  burst({ x: pose.x, y: pose.y - pose.size / 2 }, pose.size);
+}
+
 /** Knocks, unless it is to be quiet. */
 function sound() {
   const level = loudness(settings.sound, settings.volume, current.quiet);
@@ -398,6 +405,7 @@ function rest() {
     else creature.classList.add("knock");
     sound();
   }
+  celebrate();
   scheduleStroll();
   if (visible && view.stage === "flushed" && !reducedMotion.matches) {
     pacing = -1;
@@ -1182,6 +1190,7 @@ function show(payload: Payload) {
     if (!card.element.hidden) told();
     if (hinted && settle()) retarget();
     draw();
+    celebrate(); // the screen may have been locked until now
     return returned ? greet() : undefined;
   }
   // The first view has nothing to move from, and off the screen nobody would see it.
@@ -1220,9 +1229,6 @@ function show(payload: Payload) {
   else swapFace();
   retarget();
   draw(); // a poked or held creature is not drawn by that
-  if (celebration.due(view, payload.visible, payload.worked) && !reducedMotion.matches) {
-    burst({ x: pose.x, y: pose.y - pose.size / 2 }, pose.size);
-  }
   if (returned) greet();
 }
 

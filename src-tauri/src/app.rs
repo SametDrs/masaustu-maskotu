@@ -14,7 +14,7 @@ use crate::relay;
 use crate::screen::{self, Screen};
 use crate::server::{self, Heard};
 use crate::settings::{Settings, Store};
-use crate::state::{Listed, Mood, Stage, State, View};
+use crate::state::{Listed, Mood, Stage, State, View, Worked};
 use crate::surroundings;
 use crate::update;
 use crate::window::{self, Life};
@@ -346,8 +346,9 @@ pub struct Payload {
     pub muted: bool,
     /// What the calm creature says in its balloon when nothing is linked yet.
     pub hint: Option<&'static str>,
-    /// Seconds the turn behind the alert on screen took, if it is done.
-    pub worked: Option<u64>,
+    /// The turn behind the alert on screen, if it is done. Not while the session is locked, when
+    /// nobody would see it celebrated.
+    pub worked: Option<Worked>,
     /// What came up while the user was away. The balloon of the alert on screen says this instead,
     /// and everything else about that alert goes on.
     pub summary: Option<String>,
@@ -1169,8 +1170,9 @@ impl<D: Desktop> Engine<D> {
         }
         self.drop_dead();
         self.state.settle(now);
-        self.state.drop_silent(now);
-        self.terminals.retain(|session, _| self.state.knows(session));
+        // The end of a process is noticed by its terminal.
+        self.state.drop_silent(now, |session| self.terminals.contains_key(session));
+        self.terminals.retain(|session, _| self.state.remembers(session));
         let mut focused = Vec::new();
         for (session, terminal) in &self.terminals {
             // A dead handle never equals the foreground window. While a lookup runs, the window may
@@ -1222,7 +1224,8 @@ impl<D: Desktop> Engine<D> {
         let calm = on_screen.stage == Stage::Calm;
         let clear = self.ready && visible && calm && !self.muted() && self.locked.is_none();
         let hint = self.meeting.tick(self.view.stage != Stage::Calm, clear, now);
-        let worked = on_screen.session.as_deref().and_then(|session| self.state.worked(session));
+        let worked = on_screen.session.as_deref().filter(|_| self.locked.is_none());
+        let worked = worked.and_then(|session| self.state.worked(session));
         let alert = self.ready && visible && !calm && !demoing && self.preparing.is_none();
         let summary = self.greet(alert, clear && hint.is_none(), now);
         let returns = self.returns;
@@ -5387,6 +5390,64 @@ mod tests {
             e.event(event("a", waiting()), Some(2), t);
             assert_eq!(e.list(t)[0].listed.bell, Bell::All);
         }
+    }
+
+    #[test]
+    fn the_bell_of_a_forgotten_turn_waits_for_the_session_or_its_end() {
+        let t = Instant::now();
+        let agy = |kind| Event { agent: Agent::Agy, ..event("a", kind) };
+        let forgotten = || {
+            let (mut e, fake) = engine(&[], t);
+            e.event(agy(Kind::Working), Some(1), t);
+            bell(&mut e, "a", SILENT, t);
+            e.tick(t + 31 * MINUTE);
+            assert!(e.list(t).is_empty() && !e.idle());
+            (e, fake)
+        };
+        let later = t + 40 * MINUTE;
+        let (mut e, _) = forgotten();
+        e.tick(later);
+        e.event(agy(waiting()), Some(1), later);
+        e.tick(later);
+        assert_eq!((e.list(later)[0].listed.bell, e.view.stage), (Bell::Silent, Stage::Calm));
+        // The process has ended, or the session was closed: nothing is left.
+        let (mut e, fake) = forgotten();
+        fake.lives.borrow_mut().insert(1, Life::Gone);
+        e.tick(later);
+        assert!(e.terminals.is_empty() && e.idle());
+        e.event(agy(waiting()), Some(2), later);
+        assert_eq!(e.list(later)[0].listed.bell, Bell::All);
+        let (mut e, _) = forgotten();
+        e.event(agy(Kind::Closed), Some(1), later);
+        e.tick(later);
+        assert!(e.terminals.is_empty() && e.idle());
+        // Without a process nobody would hear of the end.
+        let (mut e, _) = engine(&[], t);
+        e.event(agy(Kind::Working), None, t);
+        bell(&mut e, "a", SILENT, t);
+        e.tick(t + 31 * MINUTE);
+        assert!(!e.state.remembers("a") && e.idle());
+    }
+
+    #[test]
+    fn a_long_job_is_celebrated_after_the_lock_and_stays_one_finish() {
+        let t = Instant::now() + PLENTY;
+        let (mut e, fake) = at_work(t);
+        told(&mut e, "a", Kind::TurnStarted, t);
+        e.lock(true, t + ms(1000));
+        told(&mut e, "a", DONE, t + ms(700_000));
+        let locked = at(&mut e, &fake, t, 700, 0);
+        assert_eq!((locked.view.stage, locked.worked), (Stage::Bubble, None));
+        e.lock(false, t + ms(800_000));
+        let worked = at(&mut e, &fake, t, 800, 800).worked;
+        assert_eq!(worked.map(|w| w.seconds), Some(700));
+        // Another alert, and the same finish: after a mute, and after a round of the bell.
+        e.mute(Some(MINUTE), t + ms(801_000));
+        assert_eq!(at(&mut e, &fake, t, 801, 801).view.stage, Stage::Calm);
+        e.mute(None, t + ms(802_000));
+        assert_eq!(at(&mut e, &fake, t, 802, 802).worked, worked);
+        bell(&mut e, "a", 3, t + ms(803_000));
+        assert_eq!(at(&mut e, &fake, t, 803, 803).worked, worked);
     }
 
     #[test]

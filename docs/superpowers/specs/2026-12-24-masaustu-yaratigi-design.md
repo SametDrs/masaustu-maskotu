@@ -233,7 +233,7 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
 - Ayarlar'da sürüm numarası ve sürümler sayfasını tarayıcıda açan düğme vardır. Yeni sürüm denetimi "Otomatik güncelleme" bölümündedir.
 - Ses düzeyinin yanındaki **Dinle** düğmesi dört sesi sırayla bir kez çalar.
 - Onay, soru, hata ve bitişin ayrı kısa sesleri vardır (0.6.0). Çalma anları, ses düzeyi, mikrofon ve susturma kuralları aynıdır.
-- İstemden bitişe 10 dakikadan uzun süren iş başarıyla bitip uyarısı görününce maskotun çevresinde bir kez kısa konfeti çıkar. Hatada ve zili "yalnızca balon"da olan oturumda çıkmaz, tıklamayı engellemez. Windows'ta animasyonlar kapalıysa çıkmaz.
+- İstemden bitişe 10 dakikadan uzun süren iş başarıyla bitip uyarısı görününce maskotun çevresinde bir kez kısa konfeti çıkar. Hatada ve zili "yalnızca balon"da olan oturumda çıkmaz, tıklamayı engellemez. Maskot yerine varınca patlar; ekran kilitliyse kilit açılınca. Susturma bitince ya da zil değişince aynı bitiş için yeniden çıkmaz. Windows'ta animasyonlar kapalıysa çıkmaz.
 
 ## Sevme
 0.4.0. Sayılar elle denemede kesinleşecek.
@@ -258,7 +258,7 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
   - Kart açıkken satırların sırası değişmez, zil fareyle altından kaçmaz. Yeni oturum en alta eklenir. Kart yeniden açılınca sıra tazelenir.
   - Yalnızca o oturumu etkiler. Zili açık oturumların uyarısı, daha yeni ya da kısa bir iş olsa da, yalnızca balondakinden önce gösterilir.
   - Uyarı sürerken değişirse hemen geçerli olur; maskotun o oturum için durdurduğu video devam eder. Yeniden "hepsi" olunca görülmemiş uyarı balondan başlar, görülmüş olan geri gelmez.
-  - Seçim yalnızca bellektedir, oturum bitince ya da süreci kapanınca silinir. Süreci kapanan sessiz oturumun bitişi ayrıca haber verilmez.
+  - Seçim yalnızca bellektedir, oturum bitince ya da süreci kapanınca silinir. 30 dakika sessizlikten sonra unutulan agy oturumu yeniden olay gönderirse seçimi geri gelir. Süreci kapanan sessiz oturumun bitişi ayrıca haber verilmez.
 
 ## Sen yokken
 0.6.0. Samet istedi (2026-12-26). Sayılar ve birlikte çalışma kuralları Claude'un önerisi, elle denemede kesinleşecek.

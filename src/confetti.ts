@@ -1,5 +1,8 @@
 /** A brief burst around the mascot when a long job is done. */
 
+/** The end of a turn, as the app tells it apart from others, and how long the turn took. */
+export type Worked = { finish: number; seconds: number };
+
 /** A turn longer than this, in seconds, is worth it. */
 const LONG_JOB = 10 * 60;
 /** How long the pieces are on the page, in ms; a little more than their animation in style.css. */
@@ -8,13 +11,14 @@ const PIECES = 24;
 const COLOURS = ["#e8694a", "#e8537a", "#f2b632", "#2f8f5b", "#4a7fe8"];
 
 export class Celebration {
-  private had = new Set<number>(); // alerts
+  private had = new Set<number>(); // finishes
 
-  /** Whether to burst now. Yes only once for each finish, when its alert is shown. */
-  due(view: { mood: string; stage: string; alert: number }, visible: boolean, worked?: number | null) {
-    if (!visible || view.mood !== "done" || view.stage === "calm" || !((worked ?? 0) > LONG_JOB)) return false;
-    if (this.had.has(view.alert)) return false;
-    this.had.add(view.alert);
+  /** Whether to burst now. Yes only once for each finish, however often it is told, when its alert is
+   *  up and the mascot is `there` to be seen. */
+  due(view: { mood: string; stage: string }, there: boolean, worked?: Worked | null) {
+    if (!there || view.mood !== "done" || view.stage === "calm" || !worked || worked.seconds <= LONG_JOB) return false;
+    if (this.had.has(worked.finish)) return false;
+    this.had.add(worked.finish);
     return true;
   }
 }

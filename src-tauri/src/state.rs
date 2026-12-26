@@ -166,6 +166,15 @@ pub struct Listed {
     pub bell: Bell,
 }
 
+/// The end of a turn that we saw start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Worked {
+    /// Tells one end from another. The same when its alert is told anew.
+    pub finish: u64,
+    /// How long the turn took.
+    pub seconds: u64,
+}
+
 /// An alert the user has not seen.
 #[derive(Debug, Clone, PartialEq)]
 pub struct News {
@@ -345,6 +354,9 @@ pub struct State {
     pub patience: Patience,
     /// Since when stage times stand still.
     frozen: Option<Instant>,
+    /// The bells of sessions that `drop_silent` has forgotten, for when they are heard of again.
+    /// Never of a session we know, and none that is on "all".
+    bells: HashMap<String, Bell>,
 }
 
 impl State {
@@ -354,7 +366,7 @@ impl State {
 
     pub fn apply(&mut self, e: Event, now: Instant) {
         if e.kind == Kind::Closed {
-            self.sessions.remove(&e.session);
+            self.remove(&e.session);
             return;
         }
         if e.kind == Kind::Opened {
@@ -375,6 +387,7 @@ impl State {
         let begins = self.begins_turn(&e);
         self.events += 1;
         let alert = self.events;
+        let bell = self.bells.remove(&e.session).unwrap_or(Bell::All);
         let session = self.sessions.entry(e.session).or_insert_with(|| Session {
             agent: e.agent,
             project: String::new(),
@@ -393,7 +406,7 @@ impl State {
             answered: None,
             idle: None,
             background: false,
-            bell: Bell::All,
+            bell,
         });
         // Not every event names its folder.
         if !e.project.is_empty() {
@@ -589,10 +602,17 @@ impl State {
 
     pub fn remove(&mut self, session: &str) {
         self.sessions.remove(session);
+        self.bells.remove(session);
     }
 
     pub fn knows(&self, session: &str) -> bool {
         self.sessions.contains_key(session)
+    }
+
+    /// Whether anything is left of the session, be it only its bell. The end of its process has to be
+    /// told by `remove` then.
+    pub fn remembers(&self, session: &str) -> bool {
+        self.knows(session) || self.bells.contains_key(session)
     }
 
     /// Whether the user has just sent a prompt. Ask before the event is applied.
@@ -629,11 +649,17 @@ impl State {
         }
     }
 
-    /// Forgets the turns of agy whose end nobody reported.
-    pub fn drop_silent(&mut self, now: Instant) {
-        self.sessions.retain(|_, s| {
+    /// Forgets the turns of agy whose end nobody reported. The session may go on, so its bell is kept
+    /// if it `lives`: if the end of its process will be noticed.
+    pub fn drop_silent(&mut self, now: Instant, lives: impl Fn(&str) -> bool) {
+        let Self { sessions, bells, .. } = self;
+        sessions.retain(|id, s| {
             let working = s.agent == Agent::Agy && matches!(s.phase, Phase::Working);
-            !working || now.saturating_duration_since(s.since) < SILENCE
+            let keep = !working || now.saturating_duration_since(s.since) < SILENCE;
+            if !keep && s.bell != Bell::All && lives(id) {
+                bells.insert(id.clone(), s.bell);
+            }
+            keep
         });
     }
 
@@ -653,7 +679,8 @@ impl State {
     /// that a restart of the app would forget.
     pub fn quiet(&self) -> bool {
         let coming = |s: &Session| s.approval.0 && matches!(s.phase, Phase::Working);
-        !self.sessions.values().any(|s| s.alerting() || coming(s) || s.bell != Bell::All)
+        self.bells.is_empty()
+            && !self.sessions.values().any(|s| s.alerting() || coming(s) || s.bell != Bell::All)
     }
 
     /// Running subagents over all sessions.
@@ -697,12 +724,14 @@ impl State {
         news.into_iter().map(|(_, news)| news).collect()
     }
 
-    /// Seconds the finished turn of that session took, if it is done and we saw it start. `None` also
-    /// for a session with only its balloon: there is nothing to celebrate then.
-    pub fn worked(&self, session: &str) -> Option<u64> {
+    /// The finished turn of that session, if it is done and we saw it start. `None` also for a session
+    /// with only its balloon: there is nothing to celebrate then.
+    pub fn worked(&self, session: &str) -> Option<Worked> {
         let session = self.sessions.get(session).filter(|s| s.bell == Bell::All)?;
         match session.phase {
-            Phase::Done { took } => took.map(|took| took.as_secs()),
+            Phase::Done { took } => {
+                took.map(|took| Worked { finish: session.news, seconds: took.as_secs() })
+            }
             _ => None,
         }
     }
@@ -822,18 +851,27 @@ mod tests {
         s.apply(event("a", Kind::TurnStarted), t);
         assert_eq!(s.worked("a"), None);
         s.apply(event("a", Kind::Done { background: false }), after(700));
-        assert_eq!(s.worked("a"), Some(700));
+        let worked = Worked { finish: 2, seconds: 700 };
+        assert_eq!(s.worked("a"), Some(worked));
         // A repeated end changes nothing.
         s.apply(event("a", Kind::Done { background: false }), after(900));
-        assert_eq!(s.worked("a"), Some(700));
+        assert_eq!(s.worked("a"), Some(worked));
         // Only a balloon, so no confetti.
         s.bell("a", after(900));
         assert_eq!(s.worked("a"), None);
         ring(&mut s, "a", Bell::All, after(900));
-        assert_eq!(s.worked("a"), Some(700));
+        assert_eq!(s.worked("a"), Some(worked));
+        // Told anew, it is still the same end.
+        let alert = s.view(after(900)).alert;
+        s.restart_alerts(after(900));
+        assert_ne!(s.view(after(900)).alert, alert);
+        assert_eq!(s.worked("a"), Some(worked));
         s.apply(event("a", Kind::Failed), after(901));
         assert_eq!(s.worked("a"), None);
         assert_eq!(s.worked("b"), None);
+        s.apply(event("a", Kind::TurnStarted), after(902));
+        s.apply(event("a", Kind::Done { background: false }), after(1602));
+        assert!(s.worked("a").is_some_and(|w| w.seconds == 700 && w.finish != worked.finish));
     }
 
     fn event(session: &str, kind: Kind) -> Event {
@@ -1302,9 +1340,9 @@ mod tests {
         s.apply(agy("asks", question()), t);
         s.apply(agy("done", done()), t);
         s.apply(agy("a", Kind::Working), t + secs(60));
-        s.drop_silent(t + secs(30 * 60 + 59));
+        s.drop_silent(t + secs(30 * 60 + 59), |_| true);
         assert!(s.knows("a"));
-        s.drop_silent(t + secs(31 * 60));
+        s.drop_silent(t + secs(31 * 60), |_| true);
         assert!(!s.knows("a"));
         for kept in ["claude", "asks", "done"] {
             assert!(s.knows(kept), "{kept}");
@@ -2316,7 +2354,7 @@ mod tests {
         let ends: [fn(&mut State, Instant); 3] = [
             |s, t| s.apply(event("a", Kind::Closed), t),
             |s, _| s.remove("a"),
-            |s, t| s.drop_silent(t + SILENCE),
+            |s, t| s.drop_silent(t + SILENCE, |_| false),
         ];
         for end in ends {
             let mut s = State::new();
@@ -2327,6 +2365,35 @@ mod tests {
             s.apply(event("a", waiting("Bash", json!(1))), t);
             assert_eq!(s.list(t)[0].bell, Bell::All);
             check(&s, t, Mood::Wait, Stage::Bubble);
+        }
+    }
+
+    #[test]
+    fn the_bell_outlives_a_forgotten_turn_while_the_session_lives() {
+        let t = Instant::now();
+        for bell in [Bell::Balloon, Bell::Silent] {
+            let mut s = State::new();
+            s.apply(agy("a", Kind::Working), t);
+            ring(&mut s, "a", bell, t);
+            s.drop_silent(t + SILENCE, |_| true);
+            assert!(!s.knows("a") && s.remembers("a") && !s.quiet() && s.list(t).is_empty());
+            // Nothing that creates no session uses it up.
+            s.apply(agy("a", Kind::Approval { pending: false, idle: true, at: 5 }), t + SILENCE);
+            s.apply(agy("a", waiting("Bash", json!(1))), t + SILENCE);
+            assert_eq!(s.list(t + SILENCE)[0].bell, bell);
+            assert!(s.bells.is_empty());
+        }
+        // Nothing is kept for one on "all", nor after the end.
+        let ends: [fn(&mut State); 2] = [|s| s.remove("a"), |s| s.apply(agy("a", Kind::Closed), Instant::now())];
+        for end in ends {
+            let mut s = State::new();
+            s.apply(agy("a", Kind::Working), t);
+            s.apply(agy("b", Kind::Working), t);
+            ring(&mut s, "a", Bell::Silent, t);
+            s.drop_silent(t + SILENCE, |_| true);
+            assert_eq!(s.bells.len(), 1);
+            end(&mut s);
+            assert!(!s.remembers("a") && s.quiet());
         }
     }
 

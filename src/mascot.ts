@@ -1,18 +1,24 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import type { Job } from "./job";
 import type { Stage } from "./motion";
 
 /** "benim" is the user's own Claude mascot, "agy" theirs for agy; the ones they added have an id. */
 export type Mascot = "benim" | "agy" | "pitir" | "havai" | (string & {});
 export type Mood = "sleep" | "work" | "wait" | "done" | "failed";
-export type Picture = Mood | "angry" | "sulk";
+export type Picture = Mood | "angry" | "sulk" | Job;
 type File = { mime: string; bytes: number[] | Uint8Array };
 
-/** From the impatient stage on every alert looks the same, whatever it is about. */
-export function pictureFor(mood: Mood, stage: Stage): Picture {
+/** From the impatient stage on every alert looks the same, whatever it is about. At work it is the
+ *  `job` that shows, if there is one. */
+export function pictureFor(mood: Mood, stage: Stage, job: Job | null = null): Picture {
   if (stage === "impatient" || stage === "flushed") return "wait";
   if (stage === "pause") return "angry";
-  return stage === "sulk" ? "sulk" : mood;
+  if (stage === "sulk") return "sulk";
+  return mood === "work" ? job ?? "work" : mood;
 }
+
+/** Whether it is a picture of the creature at work, plain or with what it does. */
+export const working = (picture: string) => ["work", "read", "edit", "run", "web"].includes(picture);
 
 const same = (a: File, b: File | null) =>
   a.mime === b?.mime && a.bytes.length === b.bytes.length && a.bytes.every((byte, i) => byte === b.bytes[i]);
@@ -49,6 +55,8 @@ async function load(mascot: Mascot, picture: Picture): Promise<string> {
   if (isTauri() && mascot !== "pitir" && mascot !== "havai") {
     const read = async (mood: Picture) => unpack(await invoke<ArrayBuffer>("custom_mascot", { mascot, mood }));
     const file = await customFile(picture, read);
+    // Without a picture of its job it keeps the very one of its work, so nothing changes.
+    if (file && picture !== "work" && working(picture) && same(file, await read("work"))) return mascotUrl(mascot, "work");
     if (file) return fileUrl(file);
   }
   return `/${floats(mascot) ? "havai" : "pitir"}/${picture}.svg`;

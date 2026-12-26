@@ -74,6 +74,7 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 - Görseller koddan ayrı `maskot/` klasöründe durur: `sleep`, `work`, `wait`, `done`, `angry`, `sulk`. SVG, PNG (512 × 512 px, şeffaf) ya da animasyonlu WebP olabilir.
 - Eksik durumda `work` görseli kullanılır. Ayarlardan maskot seçilmediyse Claude için varsayılan, `maskot/claude/` içindeki Samet'in dosyalarıdır. Bu klasör 0.4.0'dan beri depoda ve pakettedir; silinmişse yerleşik özgün maskot Pıtır görünür.
 - Zıplama, sallanma, `z`, `!`, `?`, `×` ve tik işaretlerini uygulama ekler; görselin içinde olmaz.
+- Yapılan işin görselleri (0.7.0): `read`, `edit`, `run`, `web`. Claude, Pıtır ve Havai'de vardır. Olmayan maskotta `work` görseli kalır; ayarlarda bunlar için yükleme yeri yoktur.
 - Hata yüzü (`failed`) yalnızca yerleşik maskotlarda vardır; eklenen maskotlarda `wait` görseli kullanılır.
 - `maskot/claude/` içindeki SVG'ler, Samet'in verdiği dosyanın düzenlenmiş hâlleri: Claude Code karakteri, hakları Anthropic'te. Samet herkese açık pakete eklenmesini istedi (2026-12-26); kaldırılması istenebileceği kendisine söylendi. Listede **Claude** adıyla görünür, MIT lisansının dışındadır.
 - Çalışma görselinde (`work`) yerleşik maskotların da önünde kendi renklerinde bir dizüstü bilgisayar vardır (0.4.0, Samet'in isteği). Kullanıcının eklediği görsellere dokunulmaz.
@@ -175,7 +176,13 @@ Samet istedi. Tıklama sayıları (3 ve 6) onun kararı, kalan sayılar elle den
 - Tam ekranda uyarı gelince önce yalnızca kafasını çıkarır, kısa süre sonra yürüyerek gelir. Kademe süreleri değişmez.
 - Videoyu durdururken ekrana vurur.
 - Uyanınca gerinir, uykuya geçerken yatar.
-- Windows'ta animasyonlar kapalıysa bunların hiçbiri oynamaz.
+- Çalışırken yaptığı işe göre poz alır (0.7.0): okurken kitap, düzenlerken çekiç, komutta terminal, web'de teleskop; diğer araçlarda dizüstü bilgisayar.
+  - Yalnızca gösterilen oturumun kendi aracına bakılır; alt ajanların işini yavrular gösterir. Aynı anda birkaç araç çalışıyorsa son başlayan sayılır.
+  - Her görsel en az 3 saniye kalır, sonra o anki son iş gösterilir. Uyarı, uyku ve diğer durumlar beklemez.
+  - Son araç bittikten 8 saniye sonra dizüstü bilgisayara döner. Aracın başladığı duyulmuyorsa (`PreToolUse` yoksa) son biten araca bakılır.
+  - Geç gelen ya da kaybolan araç olayı uyarıyı kapatmaz, biten turu geri getirmez. Bitişi gelmeyen araç tur bitince, en geç 2 saatte unutulur.
+  - Araca verilen komut ya da yol bunun için iletilmez, saklanmaz. Poz değişimi ses ya da uyarı çıkarmaz.
+- Windows'ta animasyonlar kapalıysa bunların hiçbiri oynamaz; poz görseli yine değişir.
 
 ## Alt ajan yavruları
 Samet'in fikri. Çalışan her alt ajan için maskotun küçük bir kopyası arkasında durur ve onunla yürür.
@@ -255,6 +262,7 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
   - Genişliği sabittir. Yeni oturum en üste eklenir, kart yukarı doğru büyür. Yukarıda yer kalmayınca ya da 8 satırı geçince liste kayar; yeni satır görünmek için yukarı kaydırılır.
   - Biten oturumun satırı kart kapanana kadar yerinde soluk durur, "kapandı" yazar, zili yoktur ve tıklanamaz.
   - Kart yeniden açılınca sıra tazelenir, kapanan oturumlar kalkar.
+- Uygulama kart için süren aracın adını ve süresini de verir (0.7.0); kartta henüz gösterilmez. Onay beklerken süren araç yoktur.
 - Kart yalnızca açıkken bilgi ister; hiçbir şey diske yazılmaz.
 - Zil (0.6.0): her satırın sonunda durur, tıkladıkça sırayla değişir: hepsi → yalnızca balon → sessiz → hepsi. Pencereyi açmaz, kartı kapatmaz.
   - Yalnızca balon: o oturumun uyarısı balonda kalır. Maskot ortaya yürümez, ses çıkmaz, video durmaz, sinirlenmez.

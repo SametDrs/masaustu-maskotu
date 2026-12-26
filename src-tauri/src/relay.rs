@@ -34,8 +34,9 @@ const INPUT_LIMIT: u64 = 16 * 1024 * 1024;
 /// That of Claude Code can hold a whole edited file, before and after.
 const CLAUDE_LIMIT: u64 = 64 * 1024 * 1024;
 /// The fields of a Claude Code hook that the app reads.
-const CLAUDE_FIELDS: [&str; 7] = [
-    "hook_event_name", "session_id", "cwd", "tool_name", "tool_input", "agent_id", "background_tasks",
+const CLAUDE_FIELDS: [&str; 8] = [
+    "hook_event_name", "session_id", "cwd", "tool_name", "tool_input", "tool_use_id", "agent_id",
+    "background_tasks",
 ];
 /// Programs a session is started from by hand. The desktop app is not among them.
 const TERMINALS: [&str; 7] = [
@@ -119,9 +120,13 @@ fn first_value(input: impl Read) -> Option<Value> {
     Deserializer::from_reader(input).into_iter().next()?.ok()
 }
 
-/// The part of a Claude Code hook's input that the app may know.
+/// The part of a Claude Code hook's input that the app may know. What a tool is given only where an
+/// answer has to be told from others: not when it starts, unless it is a question.
 fn claude_report(input: &Value) -> Value {
-    let fields = CLAUDE_FIELDS.iter().filter_map(|key| Some(((*key).to_owned(), input.get(*key)?.clone())));
+    let is = |key: &str, value: &str| input.get(key).and_then(Value::as_str) == Some(value);
+    let starts = is("hook_event_name", "PreToolUse") && !is("tool_name", "AskUserQuestion");
+    let fields = CLAUDE_FIELDS.iter().filter(|key| !starts || **key != "tool_input");
+    let fields = fields.filter_map(|key| Some(((*key).to_owned(), input.get(*key)?.clone())));
     Value::Object(fields.collect())
 }
 
@@ -334,6 +339,18 @@ mod tests {
         assert_eq!(claude_report(&input), json!({
             "hook_event_name": "PostToolUse", "session_id": "s", "cwd": r"C:\x\proje",
             "tool_name": "Write", "tool_input": { "file_path": "a" },
+        }));
+    }
+
+    #[test]
+    fn what_a_starting_tool_is_given_is_not_passed_on() {
+        let input = json!({
+            "hook_event_name": "PreToolUse", "session_id": "s", "cwd": r"C:\x\proje", "tool_name": "Bash",
+            "tool_input": { "command": "gizli" }, "tool_use_id": "toolu_1", "agent_id": "a1",
+        });
+        assert_eq!(claude_report(&input), json!({
+            "hook_event_name": "PreToolUse", "session_id": "s", "cwd": r"C:\x\proje", "tool_name": "Bash",
+            "tool_use_id": "toolu_1", "agent_id": "a1",
         }));
     }
 

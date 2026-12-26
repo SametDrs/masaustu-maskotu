@@ -14,8 +14,9 @@ use crate::relay;
 use crate::screen::{self, Screen};
 use crate::server::{self, Heard};
 use crate::settings::{Settings, Store};
-use crate::state::{Listed, Mood, Stage, State, View, Worked};
+use crate::state::{Listed, Mood, Running, Stage, State, View, Worked};
 use crate::surroundings;
+use crate::tool::Job;
 use crate::update;
 use crate::window::{self, Life};
 use serde::{Deserialize, Serialize};
@@ -230,6 +231,8 @@ pub struct Row {
     #[serde(flatten)]
     pub listed: Listed,
     pub window: bool,
+    /// The tool it is using right now.
+    pub running: Option<Running>,
     /// Compared with that of the view, it tells which alerts were there before.
     pub cause: u64,
 }
@@ -347,6 +350,9 @@ pub struct Payload {
     pub quiet: bool,
     /// The user wants to hear nothing at all, so it does not chat either.
     pub muted: bool,
+    /// What the session on screen is at, while the creature works. Not an alert: only its picture
+    /// follows.
+    pub job: Option<Job>,
     /// What the calm creature says in its balloon when nothing is linked yet.
     pub hint: Option<&'static str>,
     /// The turn behind the alert on screen, if it is done. Not while the session is locked, when
@@ -607,6 +613,11 @@ impl<D: Desktop> Engine<D> {
             return None;
         }
         self.meeting.heard();
+        // It may come late, and tells nothing about the window.
+        if matches!(event.kind, Kind::Tool { .. }) {
+            self.state.apply(event, now);
+            return None;
+        }
         let session = event.session.clone();
         let closed = event.kind == Kind::Closed;
         let submitted = self.state.begins_turn(&event);
@@ -1096,7 +1107,8 @@ impl<D: Desktop> Engine<D> {
             let window = self.terminals.get(&listed.session).and_then(|t| t.window);
             let window = window.is_some_and(|window| self.desktop.alive(window));
             let cause = self.state.cause(&listed.session);
-            Row { listed, window, cause }
+            let running = self.state.running(&listed.session, now);
+            Row { listed, window, running, cause }
         });
         rows.collect()
     }
@@ -1228,13 +1240,15 @@ impl<D: Desktop> Engine<D> {
         let calm = on_screen.stage == Stage::Calm;
         let clear = self.ready && visible && calm && !self.muted() && self.locked.is_none();
         let hint = self.meeting.tick(self.view.stage != Stage::Calm, clear, now);
+        let working = on_screen.session.as_deref().filter(|_| on_screen.mood == Mood::Work);
+        let job = working.and_then(|session| self.state.job(session, now));
         let worked = on_screen.session.as_deref().filter(|_| self.locked.is_none());
         let worked = worked.and_then(|session| self.state.worked(session));
         let alert = self.ready && visible && !calm && !demoing && self.preparing.is_none();
         let summary = self.greet(alert, clear && hint.is_none(), now);
         let returns = self.returns;
         let payload =
-            Payload { visible, view: on_screen, helpers, quiet, muted, hint, worked, summary, returns };
+            Payload { visible, view: on_screen, helpers, quiet, muted, job, hint, worked, summary, returns };
         let news = self.ready && self.preparing.is_none() && self.sent.as_ref() != Some(&payload);
         let payload = news.then(|| {
             self.sent = Some(payload.clone());
@@ -2292,7 +2306,7 @@ mod tests {
         Kind::Waiting { tool: "Bash".into(), input: serde_json::Value::Null }
     }
     fn answer() -> Kind {
-        Kind::ToolDone { tool: "Bash".into(), input: serde_json::Value::Null }
+        Kind::ToolDone { tool: "Bash".into(), input: serde_json::Value::Null, id: None, helper: false }
     }
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
@@ -2713,6 +2727,52 @@ mod tests {
 
     fn started(id: &str) -> Kind {
         Kind::AgentStarted { id: id.into() }
+    }
+
+    fn starts(tool: &str) -> Kind {
+        Kind::Tool { tool: tool.into(), id: None, running: true }
+    }
+
+    #[test]
+    fn the_job_of_the_session_on_screen_is_sent_and_nothing_else_happens() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[("a", 1, 10), ("b", 2, 20)], t);
+        e.event(event("a", Kind::Working), Some(1), t);
+        found(&mut e, "a", Some(10));
+        e.event(event("b", Kind::Working), Some(2), t + ms(10));
+        found(&mut e, "b", Some(20));
+        e.ready();
+        let first = e.tick(t + ms(250)).payload.unwrap();
+        assert_eq!((first.view.session.as_deref(), first.job), (Some("a"), None));
+        // Not that of the other session.
+        assert_eq!(e.event(event("b", starts("WebFetch")), Some(2), t + ms(300)), None);
+        assert!(e.tick(t + ms(500)).payload.is_none());
+        assert_eq!(e.event(event("a", starts("Bash")), Some(1), t + ms(600)), None);
+        let tick = e.tick(t + ms(750));
+        assert!(tick.video.is_empty() && !tick.raise && tick.screen.is_none());
+        assert_eq!(tick.payload.unwrap(), Payload { job: Some(Job::Run), ..first });
+        let running: Vec<_> = e.list(t + ms(2600)).into_iter().map(|row| row.running.unwrap()).collect();
+        assert_eq!(running, [
+            Running { name: "Bash".into(), seconds: 2 }, Running { name: "WebFetch".into(), seconds: 2 },
+        ]);
+        // An alert has no job, nor has one that is held back.
+        e.event(event("a", waiting()), Some(1), t + ms(3000));
+        let payload = e.tick(t + ms(3000)).payload.unwrap();
+        assert_eq!((payload.view.mood, payload.job), (Mood::Wait, None));
+        e.mute(Some(ms(60_000)), t + ms(3000));
+        let payload = e.tick(t + ms(3250)).payload.unwrap();
+        assert_eq!((payload.view.session.as_deref(), payload.view.mood, payload.job), (Some("b"), Mood::Work, Some(Job::Web)));
+    }
+
+    #[test]
+    fn a_late_start_of_a_tool_looks_for_no_window_and_no_session() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[("a", 1, 10)], t);
+        e.event(event("a", Kind::Closed), Some(1), t);
+        for after in [100, 60_000] {
+            assert_eq!(e.event(event("a", starts("Bash")), Some(1), t + ms(after)), None);
+            assert!(!e.state.knows("a") && e.terminals.is_empty());
+        }
     }
 
     #[test]
@@ -4699,7 +4759,7 @@ mod tests {
             assert_eq!(video(&mut e, t, 1), []);
             assert_eq!(e.view.stage, Stage::Calm);
             // What other tools and subagents do is not the answer.
-            let other = Kind::ToolDone { tool: "Read".into(), input: serde_json::Value::Null };
+            let other = Kind::ToolDone { tool: "Read".into(), input: serde_json::Value::Null, id: None, helper: false };
             for kind in [other, started("1"), Kind::Done { background: true }] {
                 e.event(event("a", kind), Some(1), t);
                 assert_eq!(video(&mut e, t, 5), []);
@@ -5254,7 +5314,7 @@ mod tests {
         assert_eq!(windows, [("a", true), ("b", false), ("c", false)]);
         let told = serde_json::to_value(&rows[0]).unwrap();
         let expected = serde_json::json!(
-            { "session": "a", "project": "p", "status": "approval", "seconds": 2, "bell": "all", "window": true, "cause": 1 }
+            { "session": "a", "project": "p", "status": "approval", "seconds": 2, "bell": "all", "window": true, "running": null, "cause": 1 }
         );
         assert_eq!(told, expected);
     }

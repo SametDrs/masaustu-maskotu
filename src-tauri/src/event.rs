@@ -12,7 +12,11 @@ pub enum Agent {
 pub enum Kind {
     Working,
     Waiting { tool: String, input: Value },
-    ToolDone { tool: String, input: Value },
+    /// `id` tells one use of the tool from another. `helper`: a subagent used it.
+    ToolDone { tool: String, input: Value, id: Option<String>, helper: bool },
+    /// The session itself began or ended using a tool. Says nothing about its alerts or its turn, and
+    /// may come late.
+    Tool { tool: String, id: Option<String>, running: bool },
     Done { background: bool },
     Failed,
     Interrupted,
@@ -38,6 +42,9 @@ pub struct Event {
     pub kind: Kind,
 }
 
+/// An id longer than this, in bytes, is none.
+const ID_LIMIT: usize = 128;
+
 /// Turns a Claude Code hook body into an event. `None` for bad or irrelevant bodies.
 pub fn parse_claude(body: &[u8]) -> Option<Event> {
     let body: Value = serde_json::from_slice(body).ok()?;
@@ -45,13 +52,19 @@ pub fn parse_claude(body: &[u8]) -> Option<Event> {
     let tool = || text("tool_name").map(str::to_owned);
     let input = || body.get("tool_input").cloned().unwrap_or(Value::Null);
     let agent_id = || text("agent_id").filter(|id| !id.is_empty()).map(str::to_owned);
+    let use_id = || text("tool_use_id").filter(|id| !id.is_empty() && id.len() <= ID_LIMIT).map(str::to_owned);
     let kind = match text("hook_event_name")? {
         "UserPromptSubmit" => Kind::Working,
         "PermissionRequest" => Kind::Waiting { tool: tool()?, input: input() },
         "PreToolUse" if text("tool_name") == Some("AskUserQuestion") => {
             Kind::Waiting { tool: tool()?, input: input() }
         }
-        "PostToolUse" | "PostToolUseFailure" => Kind::ToolDone { tool: tool()?, input: input() },
+        // The little ones stand for what subagents do.
+        "PreToolUse" if agent_id().is_some() => return None,
+        "PreToolUse" => Kind::Tool { tool: tool().filter(|name| !name.is_empty())?, id: use_id(), running: true },
+        "PostToolUse" | "PostToolUseFailure" => {
+            Kind::ToolDone { tool: tool()?, input: input(), id: use_id(), helper: agent_id().is_some() }
+        }
         "Stop" => Kind::Done {
             background: body
                 .get("background_tasks")
@@ -87,7 +100,8 @@ pub fn parse_agy(body: &[u8]) -> Option<(Event, u32)> {
     if own.is_some_and(|own| own != session) {
         return None;
     }
-    let question = body.get("toolCall").and_then(|call| call.get("name")?.as_str()) == Some("ask_question");
+    let used = body.get("toolCall").and_then(|call| call.get("name")?.as_str()).filter(|name| !name.is_empty());
+    let question = used == Some("ask_question");
     // Known by one name from here on, whoever asks.
     let tool = || "AskUserQuestion".to_owned();
     let kind = match text("hookEventName")? {
@@ -95,7 +109,12 @@ pub fn parse_agy(body: &[u8]) -> Option<(Event, u32)> {
         "PreInvocation" if body.get("invocationNum").and_then(Value::as_u64) == Some(0) => Kind::TurnStarted,
         "PreInvocation" => Kind::Working,
         "PreToolUse" if question => Kind::Waiting { tool: tool(), input: Value::Null },
-        "PostToolUse" if question => Kind::ToolDone { tool: tool(), input: Value::Null },
+        "PostToolUse" if question => {
+            Kind::ToolDone { tool: tool(), input: Value::Null, id: None, helper: false }
+        }
+        event @ ("PreToolUse" | "PostToolUse") => {
+            Kind::Tool { tool: used?.to_owned(), id: None, running: event == "PreToolUse" }
+        }
         "Stop" => match text("terminationReason") {
             _ if flag("error") == Some(true) => Kind::Failed,
             Some("ERROR") => Kind::Failed,
@@ -183,8 +202,43 @@ mod tests {
         assert_eq!(kind(SUBAGENT_STOP), Kind::AgentStopped { id });
 
         assert!(parse_claude(br#"{"session_id":"s","hook_event_name":"Notification"}"#).is_none());
-        assert!(parse_claude(br#"{"session_id":"s","hook_event_name":"PreToolUse","tool_name":"Bash"}"#).is_none());
         assert!(parse_claude(b"{not json").is_none());
+    }
+
+    #[test]
+    fn a_tool_is_told_when_it_starts_and_ends() {
+        use serde_json::json;
+        let kind = |event: &str, more: Value| {
+            let mut body = json!({
+                "session_id": "s", "hook_event_name": event, "tool_name": "Bash",
+                "tool_use_id": "toolu_1", "tool_input": { "command": "gizli" },
+            });
+            for (key, value) in more.as_object().unwrap() {
+                body[key] = value.clone();
+            }
+            parse_claude(body.to_string().as_bytes()).map(|event| event.kind)
+        };
+        let id = Some("toolu_1".to_owned());
+        let start = kind("PreToolUse", json!({}));
+        assert_eq!(start, Some(Kind::Tool { tool: "Bash".into(), id: id.clone(), running: true }));
+        assert!(!format!("{start:?}").contains("gizli"));
+        for event in ["PostToolUse", "PostToolUseFailure"] {
+            for (agent, by_helper) in [(json!(null), false), (json!("a1"), true)] {
+                let done = kind(event, json!({ "agent_id": agent }));
+                assert!(matches!(done, Some(Kind::ToolDone { id: of, helper, .. }) if of == id && helper == by_helper));
+            }
+        }
+        for bad in [json!(null), json!(""), json!(7), json!("x".repeat(ID_LIMIT + 1))] {
+            let start = kind("PreToolUse", json!({ "tool_use_id": bad }));
+            assert_eq!(start, Some(Kind::Tool { tool: "Bash".into(), id: None, running: true }));
+        }
+        // What a subagent uses is not what the session does, but its question is one.
+        assert_eq!(kind("PreToolUse", json!({ "agent_id": "a1" })), None);
+        let question = kind("PreToolUse", json!({ "agent_id": "a1", "tool_name": "AskUserQuestion" }));
+        assert!(matches!(question, Some(Kind::Waiting { .. })));
+        for bad in [json!(null), json!("")] {
+            assert_eq!(kind("PreToolUse", json!({ "tool_name": bad })), None);
+        }
     }
 
     #[test]
@@ -220,7 +274,11 @@ mod tests {
         let (tool, input) = ("AskUserQuestion".to_owned(), Value::Null);
         assert_eq!(agy("PreInvocation", json!({})), Some(Kind::Working));
         assert_eq!(agy("PreToolUse", question()), Some(Kind::Waiting { tool: tool.clone(), input: input.clone() }));
-        assert_eq!(agy("PostToolUse", question()), Some(Kind::ToolDone { tool, input }));
+        assert_eq!(agy("PostToolUse", question()), Some(Kind::ToolDone { tool, input, id: None, helper: false }));
+        for (event, running) in [("PreToolUse", true), ("PostToolUse", false)] {
+            let used = agy(event, json!({ "toolCall": { "name": "run_command" } }));
+            assert_eq!(used, Some(Kind::Tool { tool: "run_command".into(), id: None, running }));
+        }
         assert_eq!(agy("StatusLine", json!({ "pending": true, "at": 5 })), Some(Kind::Approval { pending: true, idle: false, at: 5 }));
         let idle = json!({ "pending": false, "idle": true, "at": 5 });
         assert_eq!(agy("StatusLine", idle), Some(Kind::Approval { pending: false, idle: true, at: 5 }));
@@ -231,7 +289,8 @@ mod tests {
             assert_eq!(agy("PreInvocation", json!({ "invocationNum": number })), Some(expected));
         }
         for (event, more) in [
-            ("PreToolUse", json!({ "toolCall": { "name": "run_command" } })),
+            ("PreToolUse", json!({})),
+            ("PreToolUse", json!({ "toolCall": { "name": "" } })),
             ("PostToolUse", json!({})),
             ("PostInvocation", json!({})),
             ("SessionStart", json!({})),

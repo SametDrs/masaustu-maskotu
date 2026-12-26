@@ -8,11 +8,12 @@ import { Drag, POKE_SLOP } from "./drag";
 import { fliesOn, type Flight, fly, onward, Throw, thrown } from "./flight";
 import { homeOn, Homes } from "./homes";
 import { burst, Celebration, type Worked } from "./confetti";
+import { type Job, Jobs } from "./job";
 import { kindOf, knock } from "./knock";
 import { latest } from "./latest";
 import { AWAKE_FOR, type Occasion, Shake, Speaker, wakeAfter } from "./lines";
 import { Train } from "./train";
-import { emptyBelow, floats, mascotUrl, pictureFor, type Mood } from "./mascot";
+import { emptyBelow, floats, mascotUrl, pictureFor, working, type Mood } from "./mascot";
 import {
   away, fall, flee, offScreen, opensChute, pace, step, stroll, strollX as strollTarget, targetPose,
   SWAY, type Pose, type Screen, type Side, type Spot, type Stage,
@@ -28,7 +29,7 @@ import {
 } from "./surroundings";
 
 type View = { agent: "claude" | "agy"; mood: Mood; stage: Stage; text: string; question: boolean; session: string | null; alert: number; cause: number };
-type Payload = { view: View; visible: boolean; helpers?: number; quiet?: boolean; muted?: boolean; hint?: string | null; worked?: Worked | null; summary?: string | null; returns?: number };
+type Payload = { view: View; visible: boolean; helpers?: number; quiet?: boolean; muted?: boolean; hint?: string | null; worked?: Worked | null; summary?: string | null; returns?: number; job?: Job | null };
 
 const element = (id: string) => document.getElementById(id)!;
 const creature = element("creature");
@@ -107,6 +108,8 @@ let queue: Promise<unknown> = Promise.resolve();
 const knocked = new Map<number, number>();
 let sentHitbox = "[null,null]";
 let wanted = "";
+const jobs = new Jobs();
+let jobTimer: number | undefined; // until the next job may show
 let audio: AudioContext | undefined;
 const card = new Card(pick, ring, draw);
 const still = new Still(openCard);
@@ -658,18 +661,41 @@ function retarget() {
   else move();
 }
 
+/** Takes in what the creature is at. The caller shows it. */
+function followJob() {
+  clearTimeout(jobTimer);
+  const { view, job } = current;
+  const agent = view.mood === "work" && view.stage === "calm" ? view.agent : null;
+  const wait = jobs.update(agent, job ?? null, performance.now());
+  jobTimer = wait === undefined ? undefined : window.setTimeout(changeJob, wait);
+}
+
+/** Another job changes only the picture. */
+function changeJob() {
+  followJob();
+  if (swapTimer === undefined) void showImage().catch(console.error); // else that is about to
+}
+
 async function showImage() {
   const { mood, stage } = current.view;
   // Every mascot, the user's own too, has its eyes closed in the sleeping picture.
-  const picture = poke.hurt ? "failed" : petted ? "sleep" : awake ? "done" : pictureFor(mood, stage);
+  const picture = poke.hurt ? "failed" : petted ? "sleep" : awake ? "done" : pictureFor(mood, stage, jobs.shown);
   const key = `${mascot()}/${picture}`;
   if (key === wanted) return;
+  const [before, shownAs] = wanted.split("/");
+  const onlyJob = before === mascot() && working(shownAs) && working(picture);
   wanted = key;
   const next = new Image();
   next.src = await mascotUrl(mascot(), picture);
+  if (key !== wanted) return;
+  if (next.src === image.src) {
+    creature.classList.remove("changing"); // the change before this one may have begun
+    return;
+  }
   await next.decode();
   if (key !== wanted) return;
-  if (reducedMotion.matches) {
+  // From one job to the next it just changes: that happens often.
+  if (reducedMotion.matches && !onlyJob) {
     // Without movement to cover the change, the pictures fade.
     creature.classList.add("changing");
     await new Promise((resolve) => setTimeout(resolve, 150));
@@ -1183,6 +1209,7 @@ function show(payload: Payload) {
   if (shown && onlyAside(before, payload)) {
     current = payload;
     if (before.quiet || before.muted || before.hint || payload.quiet || payload.muted) doze();
+    changeJob();
     if (!cardFits()) closeCard();
     if (!card.element.hidden) told();
     if (hinted && settle()) retarget();
@@ -1195,6 +1222,7 @@ function show(payload: Payload) {
   const peek = shown && creature.hidden && peeks(before, payload) && !reducedMotion.matches;
   if (differs(before, payload)) stopShot();
   current = payload;
+  followJob();
   shown = true;
   const { view } = payload;
   if (!payload.visible) letGo(false); // nobody chose this spot
@@ -1229,7 +1257,7 @@ function show(payload: Payload) {
   if (returned) greet();
 }
 
-/** Browser only: keys 1-9, 0, s, f, q, a, m, h, o and r stand in for the backend; + and - change the
+/** Browser only: keys 1-9, 0, s, f, q, a, m, h, o, r and j stand in for the backend; + and - change the
  *  number of little ones. */
 function devKeys() {
   const view = (mood: Mood, stage: Stage, text = "", question = false): View => {
@@ -1258,6 +1286,10 @@ function devKeys() {
     h: () => ({ ...current, hint: current.hint ? null : "Seni henüz duyamıyorum. Bağlamak için bana tıkla" }),
     o: () => ({ ...current, summary: current.summary ? null : "sbypass 4 dakikadır bekliyor, portfolyo bitti" }),
     r: () => ({ ...current, returns: (current.returns ?? 0) + 1 }),
+    j: () => {
+      const all: Payload["job"][] = [null, "read", "edit", "run", "web"];
+      return { ...current, job: all[(all.indexOf(current.job ?? null) + 1) % all.length] };
+    },
     "+": () => ({ ...current, helpers: (current.helpers ?? 0) + 1 }),
     "-": () => ({ ...current, helpers: Math.max(0, (current.helpers ?? 0) - 1) }),
   };

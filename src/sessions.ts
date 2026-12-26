@@ -10,6 +10,7 @@ export type Row = {
   status: Status;
   seconds: number | null; // only while waiting or working
   bell: Bell;
+  running?: { name: string; seconds: number } | null; // the tool it is using
   window: boolean; // clicking it can bring a window forward
   cause: number; // number of the event behind its last alert; higher for every later one
 };

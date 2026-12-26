@@ -1,5 +1,6 @@
 use crate::event::{Agent, Event, Kind};
 use crate::settings::Patience;
+use crate::tool::{Job, Tools};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -168,6 +169,15 @@ pub struct Listed {
     pub bell: Bell,
 }
 
+/// The tool a session is using.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Running {
+    /// As the bubble of an approval shows it. Never what the tool was given.
+    pub name: String,
+    /// For how long.
+    pub seconds: u64,
+}
+
 /// The end of a turn that we saw start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Worked {
@@ -197,6 +207,13 @@ enum Phase {
     Failed,
 }
 
+impl Phase {
+    /// Whether the turn still goes on.
+    fn open(&self) -> bool {
+        matches!(self, Phase::Working | Phase::Waiting(_))
+    }
+}
+
 struct Session {
     agent: Agent,
     project: String,
@@ -221,6 +238,8 @@ struct Session {
     seen: bool,
     /// Running subagents by id, with when each started.
     helpers: HashMap<String, Instant>,
+    /// What the session itself uses; its subagents do not count.
+    tools: Tools,
     /// The last word of agy's status line: when it came, by its own clock, and whether an approval
     /// is open. Any other event since makes that a no.
     approval: (bool, u64),
@@ -287,6 +306,9 @@ impl Session {
     }
 
     fn enter(&mut self, phase: Phase, now: Instant, alert: u64) {
+        if !phase.open() {
+            self.tools.clear();
+        }
         self.phase = phase;
         self.news = alert;
         self.alert_anew(now, alert);
@@ -386,6 +408,18 @@ impl State {
             }
             return;
         }
+        // Neither creates a session nor touches its phase: a start may come long after the turn has
+        // ended, and says nothing about an answer.
+        if let Kind::Tool { tool, id, running } = &e.kind {
+            if let Some(session) = self.sessions.get_mut(&e.session) {
+                if !running {
+                    session.tools.finish(tool, id.as_deref(), now);
+                } else if session.phase.open() {
+                    session.tools.start(tool, id.as_deref(), now);
+                }
+            }
+            return;
+        }
         let known = self.sessions.contains_key(&e.session);
         // Nothing to answer, so nothing to know the session for.
         if !known && matches!(e.kind, Kind::Approval { pending: false, .. }) {
@@ -410,6 +444,7 @@ impl State {
             started: None,
             seen: false,
             helpers: HashMap::new(),
+            tools: Tools::default(),
             approval: (false, 0),
             answered: None,
             idle: None,
@@ -423,6 +458,13 @@ impl State {
         if !matches!(e.kind, Kind::Approval { .. }) {
             session.hooked(now);
             session.background = e.kind == Kind::Done { background: true };
+        }
+        match e.kind {
+            _ if begins => session.tools.clear(),
+            Kind::Done { .. } => session.tools.clear(),
+            // agy calls its model only when no tool runs any more.
+            Kind::Working | Kind::TurnStarted => session.tools.finish_all(now),
+            _ => {}
         }
         match e.kind {
             Kind::TurnStarted if begins => {
@@ -462,27 +504,32 @@ impl State {
                     (session.wait, session.waited) = (alert, now);
                 }
             }
-            Kind::ToolDone { tool, input } => match &mut session.phase {
-                Phase::Waiting(pending) => {
-                    // The answer to a question is added to its input, so match by name only.
-                    let answered = pending.iter().position(|(t, i)| {
-                        *t == tool && (tool == QUESTION_TOOL || *i == input)
-                    });
-                    if let Some(index) = answered {
-                        pending.remove(index);
-                        if pending.is_empty() {
-                            session.work(now, alert);
-                        } else if index == 0 {
-                            // Prompts show one at a time: the next one takes the place of the
-                            // oldest now, and nobody has seen or been told about it.
-                            session.alert_anew(now, alert);
+            Kind::ToolDone { tool, input, id, helper } => {
+                if !helper {
+                    session.tools.finish(&tool, id.as_deref(), now);
+                }
+                match &mut session.phase {
+                    Phase::Waiting(pending) => {
+                        // The answer to a question is added to its input, so match by name only.
+                        let answered = pending.iter().position(|(t, i)| {
+                            *t == tool && (tool == QUESTION_TOOL || *i == input)
+                        });
+                        if let Some(index) = answered {
+                            pending.remove(index);
+                            if pending.is_empty() {
+                                session.work(now, alert);
+                            } else if index == 0 {
+                                // Prompts show one at a time: the next one takes the place of the
+                                // oldest now, and nobody has seen or been told about it.
+                                session.alert_anew(now, alert);
+                            }
                         }
                     }
+                    // First event of a session that was already running when we started.
+                    Phase::Idle if !known => session.work(now, alert),
+                    _ => {}
                 }
-                // First event of a session that was already running when we started.
-                Phase::Idle if !known => session.work(now, alert),
-                _ => {}
-            },
+            }
             Kind::Done { background: true } => {
                 // A background agent may still be waiting for an answer.
                 if !matches!(session.phase, Phase::Waiting(_)) {
@@ -514,7 +561,7 @@ impl State {
                     session.work(now, alert);
                 }
             }
-            Kind::Closed | Kind::Opened | Kind::AgentStopped { .. } => {}
+            Kind::Closed | Kind::Opened | Kind::AgentStopped { .. } | Kind::Tool { .. } => {}
         }
     }
 
@@ -625,8 +672,7 @@ impl State {
 
     /// Whether the user has just sent a prompt. Ask before the event is applied.
     pub fn begins_turn(&self, e: &Event) -> bool {
-        let open = |s: &&Session| matches!(s.phase, Phase::Working | Phase::Waiting(_));
-        let turn = self.sessions.get(&e.session).filter(open);
+        let turn = self.sessions.get(&e.session).filter(|s| s.phase.open());
         match e.kind {
             // agy says so before every step.
             Kind::Working => e.agent == Agent::Claude || turn.is_none(),
@@ -669,6 +715,22 @@ impl State {
             }
             keep
         });
+    }
+
+    /// The tool the session is using. `None` also while it waits for an answer.
+    pub fn running(&self, session: &str, now: Instant) -> Option<Running> {
+        let (tool, since) = self.working(session)?.tools.running(now)?;
+        let name = Some(tool_label(tool)).filter(|name| !name.is_empty())?;
+        Some(Running { name, seconds: now.saturating_duration_since(since).as_secs() })
+    }
+
+    /// The kind of work the session is at, if there is a picture for it.
+    pub fn job(&self, session: &str, now: Instant) -> Option<Job> {
+        self.working(session)?.tools.job(now)
+    }
+
+    fn working(&self, session: &str) -> Option<&Session> {
+        self.sessions.get(session).filter(|s| matches!(s.phase, Phase::Working))
     }
 
     /// The number of the session's wait for an answer, the same through all its prompts. `None` once
@@ -895,7 +957,7 @@ mod tests {
         Kind::Waiting { tool: tool.into(), input }
     }
     fn tool_done(tool: &str, input: Value) -> Kind {
-        Kind::ToolDone { tool: tool.into(), input }
+        Kind::ToolDone { tool: tool.into(), input, id: None, helper: false }
     }
     fn done() -> Kind {
         Kind::Done { background: false }
@@ -932,6 +994,138 @@ mod tests {
     const BUSY: Option<Duration> = Some(Duration::ZERO);
     fn replay(state: &mut State, now: Instant, body: &[u8]) {
         state.apply(parse_claude(body).expect("fixture must parse"), now);
+    }
+
+    fn starts(tool: &str, id: &str) -> Kind {
+        Kind::Tool { tool: tool.into(), id: Some(id.into()), running: true }
+    }
+    fn ends(tool: &str, id: &str) -> Kind {
+        Kind::ToolDone { tool: tool.into(), input: json!({}), id: Some(id.into()), helper: false }
+    }
+    /// The tool that runs, and the work.
+    fn at(state: &State, session: &str, now: Instant) -> (Option<String>, Option<Job>) {
+        (state.running(session, now).map(|running| running.name), state.job(session, now))
+    }
+
+    #[test]
+    fn a_session_tells_its_tool_and_since_when() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(event("a", Kind::Working), t);
+        assert_eq!(at(&s, "a", t), (None, None));
+        s.apply(event("a", starts("Bash", "1")), t + secs(1));
+        assert_eq!(s.running("a", t + secs(721)), Some(Running { name: "Bash".into(), seconds: 720 }));
+        assert_eq!(s.job("a", t + secs(721)), Some(Job::Run));
+        s.apply(event("a", ends("Bash", "1")), t + secs(721));
+        assert_eq!(at(&s, "a", t + secs(721)), (None, Some(Job::Run)));
+        assert_eq!(at(&s, "a", t + secs(740)), (None, None));
+        s.apply(event("a", starts("mcp__playwright__browser_click", "2")), t + secs(740));
+        assert_eq!(at(&s, "a", t + secs(740)), (Some("browser_click".into()), Some(Job::Web)));
+        // Every session has its own.
+        s.apply(event("b", Kind::Working), t + secs(740));
+        assert_eq!(at(&s, "b", t + secs(740)), (None, None));
+        assert_eq!(at(&s, "c", t + secs(740)), (None, None));
+        assert_eq!(serde_json::to_value(s.running("a", t + secs(741))).unwrap(), json!({ "name": "browser_click", "seconds": 1 }));
+    }
+
+    #[test]
+    fn a_tool_of_a_subagent_is_not_that_of_the_session() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(event("a", Kind::Working), t);
+        s.apply(event("a", starts("Task", "1")), t);
+        let read = Kind::ToolDone { tool: "Read".into(), input: json!({}), id: Some("2".into()), helper: true };
+        s.apply(event("a", read), t);
+        assert_eq!(at(&s, "a", t), (Some("Task".into()), None));
+        s.apply(event("a", ends("Task", "1")), t);
+        assert_eq!(at(&s, "a", t), (None, None));
+    }
+
+    #[test]
+    fn a_stray_start_answers_nothing() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(event("a", Kind::Working), t);
+        s.apply(event("a", waiting("Bash", json!({}))), t);
+        let before = (s.view(t + secs(12)), s.wait("a"), s.cause("a"), s.list(t + secs(12)));
+        for (tool, after) in [("Bash", 1), ("Read", 11)] {
+            s.apply(event("a", starts(tool, tool)), t + secs(after));
+        }
+        assert_eq!((s.view(t + secs(12)), s.wait("a"), s.cause("a"), s.list(t + secs(12))), before);
+        assert_eq!(at(&s, "a", t + secs(12)), (None, None));
+        // Seen, it stays so.
+        s.seen("a");
+        s.apply(event("a", starts("Grep", "3")), t + secs(13));
+        assert!(!s.alerting("a"));
+        check(&s, t + secs(13), Mood::Wait, Stage::Calm);
+        // What still runs when the answer has come is told.
+        s.apply(event("a", ends("Bash", "Bash")), t + secs(14));
+        check(&s, t + secs(14), Mood::Work, Stage::Calm);
+        assert_eq!(at(&s, "a", t + secs(14)), (Some("Grep".into()), Some(Job::Read)));
+    }
+
+    #[test]
+    fn a_stray_start_brings_back_no_turn() {
+        for (end, mood) in [(done(), Mood::Done), (Kind::Failed, Mood::Failed), (Kind::Interrupted, Mood::Sleep)] {
+            let t = Instant::now();
+            let mut s = State::new();
+            s.apply(event("a", Kind::Working), t);
+            s.apply(event("a", starts("Bash", "1")), t);
+            s.apply(event("a", end), t);
+            s.apply(event("a", starts("Read", "2")), t + ms(100));
+            assert_eq!(s.view(t + ms(100)).mood, mood);
+            assert_eq!(at(&s, "a", t + ms(100)), (None, None));
+            // Nor has the next turn anything of it.
+            s.apply(event("a", ends("Read", "2")), t + ms(200));
+            s.apply(event("a", Kind::Working), t + ms(300));
+            assert_eq!(at(&s, "a", t + ms(300)), (None, None));
+        }
+        // Nor a session, known or not.
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(event("a", Kind::Working), t);
+        s.apply(event("a", Kind::Closed), t);
+        s.apply(event("a", starts("Bash", "1")), t);
+        assert!(!s.knows("a"));
+        check(&s, t, Mood::Sleep, Stage::Calm);
+    }
+
+    #[test]
+    fn a_tool_whose_end_was_lost_ends_with_the_turn() {
+        for end in [Kind::Working, Kind::Done { background: true }, done()] {
+            let t = Instant::now();
+            let mut s = State::new();
+            s.apply(event("a", Kind::Working), t);
+            s.apply(event("a", starts("Bash", "1")), t);
+            s.apply(event("a", end), t + secs(1));
+            assert_eq!(at(&s, "a", t + secs(1)), (None, None));
+        }
+    }
+
+    #[test]
+    fn a_tool_of_agy_leaves_its_approval_alone() {
+        let t = Instant::now();
+        let agy = |kind| Event { agent: Agent::Agy, ..event("a", kind) };
+        let tool = |running| Kind::Tool { tool: "run_command".into(), id: None, running };
+        let line = |pending, at| Kind::Approval { pending, idle: false, at };
+        let mut s = State::new();
+        s.apply(agy(Kind::TurnStarted), t);
+        s.apply(agy(tool(true)), t);
+        assert_eq!(at(&s, "a", t), (Some("run_command".into()), Some(Job::Run)));
+        s.apply(agy(line(true, 1)), t + secs(1));
+        for running in [true, false] {
+            s.apply(agy(tool(running)), t + secs(2));
+            assert_eq!(s.view(t + secs(2)).mood, Mood::Wait);
+        }
+        s.apply(agy(line(false, 2)), t + secs(3));
+        assert_eq!(s.view(t + secs(3)).mood, Mood::Work);
+        // The next step says that the tools of the last one have ended.
+        s.apply(agy(Kind::Working), t + secs(4));
+        assert_eq!(at(&s, "a", t + secs(4)), (None, Some(Job::Run)));
+        // No tool keeps a silent turn alive.
+        s.apply(agy(tool(true)), t + SILENCE);
+        s.drop_silent(t + secs(4) + SILENCE, |_| true);
+        assert!(!s.knows("a"));
     }
 
     #[test]

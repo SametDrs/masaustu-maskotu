@@ -12,6 +12,8 @@ use tauri::{AppHandle, Manager};
 pub const OWN: &str = "benim";
 const BUILT_IN: [&str; 2] = ["pitir", "havai"];
 const MOODS: [&str; 6] = ["work", "wait", "done", "sleep", "angry", "sulk"];
+/// What it does at work. There is no slot for these: a mascot without such a picture shows `work`.
+const JOBS: [&str; 4] = ["read", "edit", "run", "web"];
 /// In a draft, the picture for every mood without one of its own.
 const MAIN: &str = "main";
 /// Written last, so a folder without it was never finished.
@@ -275,10 +277,14 @@ pub fn resolve(app: &AppHandle, chosen: Option<&str>) -> String {
     }
 }
 
+/// Only known names reach the file system.
+fn is_picture(name: &str) -> bool {
+    MOODS.contains(&name) || JOBS.contains(&name)
+}
+
 /// The picture of a mascot that is not built in, read at runtime. `None` means use the built-in.
 pub fn picture(app: &AppHandle, id: &str, mood: &str) -> Option<Picture> {
-    // Only known names reach the file system.
-    if !MOODS.contains(&mood) {
+    if !is_picture(mood) {
         return None;
     }
     let own = match id {
@@ -392,7 +398,7 @@ mod tests {
             assert_eq!(Draft::slot(slot), Ok(slot));
         }
         for slot in ["", "../work", "Work", "work.svg"] {
-            assert!(Draft::slot(slot).is_err());
+            assert!(Draft::slot(slot).is_err() && !is_picture(slot));
         }
     }
 
@@ -406,6 +412,20 @@ mod tests {
             }
         }
         assert!(add(Path::new("yok"), "Ad", &Draft::default()).is_err());
+    }
+
+    #[test]
+    fn a_mascot_without_a_picture_of_its_job_shows_the_one_of_its_work() {
+        let folder = Folder::new("jobs");
+        let picked = draft(&[("main", png("m")), ("work", png("w"))]);
+        let id = add(&folder.0, "Ad", &picked).unwrap();
+        let folder = folder.0.join(&id);
+        for job in JOBS {
+            assert!(is_picture(job) && Draft::slot(job).is_err());
+            assert_eq!(load(&folder, job), Some(png("w")), "{job}");
+        }
+        std::fs::write(folder.join("run.png"), png("r").bytes).unwrap();
+        assert_eq!([load(&folder, "run"), load(&folder, "read")], [Some(png("r")), Some(png("w"))]);
     }
 
     #[test]
@@ -459,8 +479,16 @@ mod tests {
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         assert_eq!(config["bundle"]["resources"]["../maskot/claude/"], "maskot/claude/");
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../maskot/claude");
-        for mood in MOODS {
+        for mood in MOODS.into_iter().chain(JOBS) {
             assert!(is_svg(&std::fs::read(folder.join(format!("{mood}.svg"))).unwrap()), "{mood}");
+        }
+    }
+
+    #[test]
+    fn the_built_in_mascots_have_a_picture_of_every_job() {
+        for (id, job) in BUILT_IN.into_iter().flat_map(|id| JOBS.map(|job| (id, job))) {
+            let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../public/{id}/{job}.svg"));
+            assert!(is_svg(&std::fs::read(file).unwrap()), "{id} {job}");
         }
     }
 

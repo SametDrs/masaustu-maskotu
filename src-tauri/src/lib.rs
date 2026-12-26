@@ -15,6 +15,7 @@ pub mod server;
 pub mod settings;
 pub mod state;
 pub mod surroundings;
+pub mod tool;
 pub mod update;
 pub mod window;
 

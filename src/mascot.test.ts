@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { customFile, floats, pictureFor, unpack, type Picture } from "./mascot";
+import { customFile, floats, pictureFor, unpack, working, type Picture } from "./mascot";
 
 /** A mascot folder as the app reads it: a missing picture is answered with `work`. */
 const folder = (...names: Picture[]) => async (picture: Picture) => {
@@ -44,9 +44,22 @@ test("picture_follows_the_stage", () => {
   }
 });
 
+test("the_job_shows_only_at_work", () => {
+  for (const job of ["read", "edit", "run", "web"] as const) {
+    expect(pictureFor("work", "calm", job)).toBe(job);
+    for (const mood of ["sleep", "wait", "done", "failed"] as const) {
+      expect((["calm", "bubble", "center"] as const).map((s) => pictureFor(mood, s, job))).toEqual([mood, mood, mood]);
+      expect(pictureFor(mood, "pause", job)).toBe("angry");
+    }
+  }
+  expect(pictureFor("work", "calm", null)).toBe("work");
+  expect(["work", "read", "edit", "run", "web", "wait", "sleep", ""].map(working))
+    .toEqual([true, true, true, true, true, false, false, false]);
+});
+
 test("single_added_picture_serves_every_mood", async () => {
   // The app stores a single picture as `work`.
-  for (const picture of ["sleep", "work", "wait", "done", "failed", "angry", "sulk"] as const) {
+  for (const picture of ["sleep", "work", "wait", "done", "failed", "angry", "sulk", "read", "edit", "run", "web"] as const) {
     expect(await read(picture, "work")).toBe("work");
   }
 });

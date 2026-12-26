@@ -225,6 +225,27 @@ pub fn windows_of(pid: u32) -> Vec<isize> {
     main_windows().ok().and_then(|mut windows| windows.remove(&pid)).unwrap_or_default()
 }
 
+struct Alike<'a> {
+    pid: u32,
+    class: &'a str,
+    count: usize,
+}
+
+unsafe extern "system" fn count_alike(hwnd: HWND, data: LPARAM) -> BOOL {
+    // SAFETY: `data` is the `Alike` passed to `EnumWindows`, alive for the whole enumeration.
+    let alike = unsafe { &mut *(data.0 as *mut Alike) };
+    alike.count += usize::from(pid_of(hwnd) == alike.pid && class_of(hwnd) == alike.class);
+    true.into()
+}
+
+/// How many windows of that class the process has, hidden ones too. `None` if Windows would not say.
+pub fn count_windows(pid: u32, class: &str) -> Option<usize> {
+    let mut alike = Alike { pid, class, count: 0 };
+    // SAFETY: the callback only uses the pointer while `EnumWindows` runs.
+    unsafe { EnumWindows(Some(count_alike), LPARAM(&raw mut alike as isize)) }.ok()?;
+    Some(alike.count)
+}
+
 fn processes() -> windows::core::Result<Vec<Process>> {
     let mut windows = main_windows()?;
     let mut list = Vec::new();
@@ -470,6 +491,26 @@ pub fn fullscreen() -> bool {
 mod tests {
     use super::*;
     use windows::Win32::Graphics::Dwm::{DWM_CLOAKED_APP, DWM_CLOAKED_INHERITED};
+
+    #[test]
+    fn hidden_windows_are_counted_too() {
+        use windows::core::w;
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP};
+        let own = std::process::id();
+        let count = || count_windows(own, "ScrollBar").unwrap();
+        assert_eq!(count(), 0);
+        // SAFETY: a class of Windows itself, and the window is destroyed on its own thread.
+        unsafe {
+            let hidden = CreateWindowExW(
+                Default::default(), w!("ScrollBar"), None, WS_POPUP, 0, 0, 1, 1, None, None, None, None,
+            )
+            .unwrap();
+            assert_eq!((count(), count_windows(own + 1, "ScrollBar")), (1, Some(0)));
+            assert!(!windows_of(own).contains(&(hidden.0 as isize)));
+            DestroyWindow(hidden).unwrap();
+        }
+        assert_eq!(count(), 0);
+    }
 
     /// Created in the order of the ids.
     fn process(pid: u32, parent: u32, exe: &str, windows: &[isize]) -> Process {

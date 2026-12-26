@@ -81,7 +81,7 @@ let holdTimer: number | undefined;
 let phrase = ""; // what it says when it is played with, or wakes; an alert's text comes first
 let phraseTimer: number | undefined; // not set for one that only waits for the end of the flight
 let spared = 0; // until then only another throw cuts the phrase off
-let landing: string | undefined; // said after the phrase
+let landing: { text: string; time?: number } | undefined; // said after the phrase
 let awake = false; // for a moment, out of its sleep
 let wakeTimer: number | undefined; // until it wakes, then until it sleeps on
 let holding: number | undefined; // the pointer that pressed the creature
@@ -728,16 +728,16 @@ function say(text: string | undefined, { flying = false, time = PHRASE_FOR } = {
     if (flying && flight) return; // `stopFall` ends it
     const next = landing;
     hush();
-    say(next);
+    if (next) say(next.text, { time: next.time });
     draw();
   }, time);
   draw();
 }
 
 /** Says it as soon as the phrase before it has had its time. */
-function sayNext(text: string) {
-  if (phraseTimer === undefined) say(text);
-  else landing = text;
+function sayNext(text: string, time?: number) {
+  if (phraseTimer === undefined) say(text, { time });
+  else landing = { text, time };
 }
 
 function hush() {
@@ -1338,7 +1338,7 @@ async function start() {
     // The button is up, or Esc was pressed, and this page may not know.
     await listen<boolean>("let-go", (event) => letGo(!event.payload));
     await listen<string>("look", (event) => {
-      queue = queue.then(() => say(event.payload, { time: LOOK_FOR })).catch(console.error);
+      queue = queue.then(() => sayNext(event.payload, LOOK_FOR)).catch(console.error);
     });
     await listen("screen", () => (queue = queue.then(() => lookout.changed())));
     // The cursor left the creature and the card; the window no longer hears of it.

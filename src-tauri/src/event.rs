@@ -82,7 +82,7 @@ pub fn parse_claude(body: &[u8]) -> Option<Event> {
             background: body
                 .get("background_tasks")
                 .and_then(Value::as_array)
-                .is_some_and(|tasks| !tasks.is_empty()),
+                .is_some_and(|tasks| tasks.iter().any(holds_turn)),
         },
         "StopFailure" => Kind::Failed,
         "Interrupt" => Kind::Interrupted,
@@ -182,6 +182,12 @@ fn place_in(cwd: &str, home: &str) -> (String, String) {
     (project.clone(), above.last().filter(shown).cloned().unwrap_or_default())
 }
 
+/// Whether Claude still works on the turn through this background task. A command or a monitor may
+/// run for as long as the session, such as a development server.
+fn holds_turn(task: &Value) -> bool {
+    !matches!(task.get("type").and_then(Value::as_str), Some("shell" | "monitor"))
+}
+
 #[cfg(test)]
 pub(crate) mod fixtures {
     macro_rules! fixture {
@@ -211,6 +217,28 @@ pub(crate) mod fixtures {
 mod tests {
     use super::fixtures::*;
     use super::*;
+
+    #[test]
+    fn a_command_left_running_does_not_hold_the_turn_open() {
+        let stop = |types: &[&str]| {
+            let tasks: Vec<_> =
+                types.iter().map(|kind| serde_json::json!({ "id": "1", "type": kind })).collect();
+            let body = serde_json::json!({
+                "hook_event_name": "Stop", "session_id": "a", "cwd": "C:\\x\\sbypass",
+                "background_tasks": tasks,
+            });
+            parse_claude(body.to_string().as_bytes()).expect("must parse").kind
+        };
+        for types in [&["shell"][..], &["monitor"], &["shell", "monitor", "shell"]] {
+            assert_eq!(stop(types), Kind::Done { background: false }, "{types:?}");
+        }
+        for types in [&["subagent"][..], &["shell", "subagent"], &["workflow"], &["teammate"], &["new"]] {
+            assert_eq!(stop(types), Kind::Done { background: true }, "{types:?}");
+        }
+        // A task without a type may be an agent.
+        let body = br#"{"hook_event_name":"Stop","session_id":"a","cwd":"C:\\x","background_tasks":[{"id":"1"}]}"#;
+        assert_eq!(parse_claude(body).expect("must parse").kind, Kind::Done { background: true });
+    }
 
     #[test]
     fn parse_all_fixtures() {

@@ -50,7 +50,7 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 - `PreToolUse` altındaki iki hook eşleyicisine bakılarak ayırt edilir. Araçlarınki `async` değilse ayarlar "Eksik ya da eski" der, **Yeniden kur** yerinde düzeltir.
 - Otomatik açılış (Samet'in kararı, 2026-12-25): Claude oturumu açılınca ya da sürdürülünce `SessionStart` command hook'u `--baslat` ile maskotu başlatır. Zaten açıksa yalnızca yeni oturumu bildirir.
 - Otomatik kapanış (Samet'in isteği, 2026-12-26): son Claude ya da agy süreci bitince uygulama yaklaşık 3 saniye sonra kapanır. Süreçlere bakılır, `SessionEnd` olayına değil: terminal kapatılınca o olay gelmeyebilir, `/clear` ise oturumu kapatmadan gönderir. Görülmemiş "bitti" uyarısı (ertelenmiş olsa da) ve açık ayarlar penceresi kapanmayı bekletir. Maskot **Ben açana kadar gizle** ile gizliyken "bitti" uyarısı bekletmez (0.8.0): kimse göremeyeceği için uygulama hiç kapanmazdı. Elle açılan uygulama hiç oturum görmediyse açık kalır. Açılışta terminallerde çalışan oturumlar da sayılır.
-- `Stop` geldiğinde `background_tasks` doluysa "bitti" denmez.
+- `Stop` geldiğinde `background_tasks` içinde alt ajan gibi süren bir iş varsa "bitti" denmez. Yalnızca komut (`shell`) ya da izleyici (`monitor`) varsa denir (0.8.0, Samet'in kararı, 2026-12-26): `npm run dev` gibi hiç bitmeyen bir komut yüzünden oturum hiç "bitti" demiyordu. Karşılığında arka planda test ya da derleme sürerken de "bitti" denir. Türü bilinmeyen iş bekletir.
 - Mevcut hook'lar korunur; `settings.json` değişmeden önce yedeklenir ve Samet'in onayı alınır.
 - Video duraklatma: Windows medya oturumu API'si.
 
@@ -354,7 +354,7 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
 
 - Uygulama her açılışta GitHub'daki son sürüme bakar. Yeni sürüm varsa arka planda indirir, sakin bir anda sessizce kurar, sonra yeniden açılır. İnternet yoksa ya da bir hata olursa sessiz geçer.
 - Şunlardan biri varken kurmaz, bekler:
-  - süren bir tur ya da çalışan alt ajan (0.8.0). İki tur arasındaki boşluk yeterlidir. Cevap bekleyen tur görülmüş olsa da sürüyor sayılır: onaydan sonra araç bitene kadar haber gelmez. Stop'tan sonra arka planda süren iş de sayılır.
+  - süren bir tur ya da çalışan alt ajan (0.8.0). İki tur arasındaki boşluk yeterlidir. Cevap bekleyen tur görülmüş olsa da sürüyor sayılır: onaydan sonra araç bitene kadar haber gelmez. Stop'tan sonra arka planda süren alt ajan da sayılır, komut sayılmaz.
     - Oturumdan 2 saat hiç olay gelmezse artık bekletmez: bitişi haber verilmemiş olabilir. Kartta görünmeyi sürdürür. Oturumun ve alt ajanlarının her olayı süreyi yeniden başlatır; agy'nin kendini yineleyen durum satırı yalnızca bir şey değiştirince başlatır.
     - 30 dakika sessizlikten sonra unutulan agy turu da son olayından 2 saat sonrasına kadar bekletir. Süreci kapanırsa ya da turun bittiği haber verilirse beklemez. Uygulamanın kapanmasını engellemez.
     - Ekran kilitliyken süre işler, çünkü iş de sürer. Bilgisayar uykudayken işlemez.

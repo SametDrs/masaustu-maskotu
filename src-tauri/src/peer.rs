@@ -3,8 +3,10 @@
 //! Windows has named its process, and what is in doubt counts as a stranger.
 
 use std::ffi::OsString;
+use std::mem::offset_of;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::os::windows::ffi::OsStringExt;
+use std::sync::OnceLock;
 use windows::core::PWSTR;
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_INSUFFICIENT_BUFFER, FILETIME, HANDLE, NO_ERROR, WIN32_ERROR,
@@ -15,17 +17,21 @@ use windows::Win32::NetworkManagement::IpHelper::{
 };
 use windows::Win32::Networking::WinSock::AF_INET;
 use windows::Win32::Security::{GetLengthSid, GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
+use windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
-/// The client of a connection to our server on this port, if it is a process of the user who runs us.
-/// Ask while the connection is open.
-pub fn client(address: SocketAddr, server_port: u16) -> Option<u32> {
-    let (pid, since) = client_end(&sockets()?, address.port(), server_port)?;
-    let process = Process::open(pid, since)?;
-    (process.user()? == Process::own().user()?).then_some(pid)
+/// The client of each connection to our server on this port, if it is a process of the user who runs
+/// us. Ask while they are open. One look at all sockets does for however many.
+pub fn clients(addresses: &[SocketAddr], server_port: u16) -> Vec<Option<u32>> {
+    let sockets = sockets().unwrap_or_default();
+    let client = |address: &SocketAddr| {
+        let (pid, since) = client_end(&sockets, address.port(), server_port)?;
+        Process::open(pid, since)?.is_ours().then_some(pid)
+    };
+    addresses.iter().map(client).collect()
 }
 
 /// Whether the server of this connection is the app: this very program, run by the same user.
@@ -33,11 +39,23 @@ pub fn is_the_app(connection: &TcpStream) -> bool {
     let known = || {
         let (client, server) = (connection.local_addr().ok()?.port(), connection.peer_addr().ok()?.port());
         let (pid, since) = server_end(&sockets()?, client, server)?;
-        let (process, own) = (Process::open(pid, since)?, Process::own());
-        let same = process.user()? == own.user()? && same_file(&process.program()?, &own.program()?);
-        same.then_some(())
+        let process = Process::open(pid, since)?;
+        (process.is_ours() && same_file(&process.program()?, &Process::own().program()?)).then_some(())
     };
     known().is_some()
+}
+
+/// Whether the clock was set back to before this process began. What we open now would be older than
+/// we are, so `is_the_app` would not take it for ours, however long we run.
+pub fn clock_is_behind() -> bool {
+    Process::own().created().is_some_and(|created| now() < created)
+}
+
+/// The time on the clock that processes and sockets are dated by.
+fn now() -> u64 {
+    // SAFETY: no preconditions.
+    let time = unsafe { GetSystemTimePreciseAsFileTime() };
+    u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime)
 }
 
 /// An end of a connection on 127.0.0.1, or a socket there that waits for some.
@@ -69,7 +87,8 @@ fn server_end(sockets: &[Socket], client: u16, server: u16) -> Option<(u32, u64)
     Some((end.pid, door.map(|s| s.since).min()?))
 }
 
-/// All sockets on 127.0.0.1.
+/// All sockets on 127.0.0.1 that somebody has. There can be thousands of closed ones besides, which
+/// stay in the table for minutes.
 fn sockets() -> Option<Vec<Socket>> {
     // Ports are stored in network byte order in the low 16 bits.
     let port = |raw: u32| u16::from_be(raw as u16);
@@ -100,14 +119,16 @@ fn sockets() -> Option<Vec<Socket>> {
             _ => return None,
         }
         let table = buffer.as_ptr().cast::<MIB_TCPTABLE_OWNER_MODULE>();
+        let room = size_of_val(buffer.as_slice()) - offset_of!(MIB_TCPTABLE_OWNER_MODULE, table);
+        let room = room / size_of::<MIB_TCPROW_OWNER_MODULE>();
         // SAFETY: on success the buffer holds a count followed by that many rows.
         let rows: &[MIB_TCPROW_OWNER_MODULE] = unsafe {
             std::slice::from_raw_parts(
                 std::ptr::addr_of!((*table).table).cast(),
-                (*table).dwNumEntries as usize,
+                room.min((*table).dwNumEntries as usize),
             )
         };
-        let here = rows.iter().filter(|row| row.dwLocalAddr == loopback);
+        let here = rows.iter().filter(|row| row.dwLocalAddr == loopback && row.dwOwningPid != 0);
         let sockets = here.filter_map(|row| {
             let listens = row.dwState == MIB_TCP_STATE_LISTEN.0 as u32;
             (listens || row.dwRemoteAddr == loopback).then(|| Socket {
@@ -145,6 +166,17 @@ impl Process {
         // SAFETY: the handle is open and all out parameters are valid.
         unsafe { GetProcessTimes(self.0, &mut created, exit, kernel, user) }.ok()?;
         Some(u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime))
+    }
+
+    /// Whether the user who runs us runs it. Windows tells that of the user's own processes which run
+    /// as administrator, too, even if we do not.
+    fn is_ours(&self) -> bool {
+        static OWN: OnceLock<Vec<u8>> = OnceLock::new();
+        if OWN.get().is_none() {
+            // Kept only once it is known.
+            let _ = Self::own().user().map(|own| OWN.set(own));
+        }
+        OWN.get().is_some_and(|own| self.user().as_ref() == Some(own))
     }
 
     /// The SID of the user it runs as.
@@ -237,6 +269,41 @@ mod tests {
         let mut sockets = connected();
         sockets.push(socket(true, 80, 0, 7, 40));
         assert_eq!(server_end(&sockets, 50, 80), Some((7, 40)));
+    }
+
+    fn client(address: SocketAddr, port: u16) -> Option<u32> {
+        clients(&[address], port)[0]
+    }
+
+    #[test]
+    fn of_many_connections_each_has_its_client() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let open: Vec<_> = (0..20).map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap()).collect();
+        let mut addresses: Vec<_> = open.iter().map(|stream| stream.local_addr().unwrap()).collect();
+        // Nobody is there.
+        addresses[7].set_port(0);
+        let own = Some(std::process::id());
+        let expected: Vec<_> = (0..20).map(|n| own.filter(|_| n != 7)).collect();
+        assert_eq!(clients(&addresses, port), expected);
+        assert_eq!(clients(&[], port), []);
+    }
+
+    /// A socket or a process that was dated by the last tick only could seem older than it is.
+    #[test]
+    fn all_are_dated_to_the_moment_by_the_same_clock() {
+        assert!(!clock_is_behind() && Process::own().created().unwrap() < now());
+        for _ in 0..20 {
+            let before = now();
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let _stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let after = now();
+            let sockets = sockets().unwrap();
+            let made: Vec<_> = sockets.iter().filter(|s| s.port == port || s.to == port).collect();
+            let wrong: Vec<_> = made.iter().filter(|s| !(before..=after).contains(&s.since)).collect();
+            assert!(made.len() == 3 && wrong.is_empty(), "{port} {before} {after} {made:?}");
+        }
     }
 
     #[test]

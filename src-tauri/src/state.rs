@@ -10,6 +10,8 @@ const QUESTION_TOOL: &str = "AskUserQuestion";
 /// How many sessions are known at once, and how many forgotten ones are remembered. Far more than
 /// anyone runs, so this is only met when something floods us: see `make_room`.
 const SESSIONS: usize = 128;
+/// A process with more of them than this is a flood. All conversations of agy run in one, though.
+const CROWD: usize = 32;
 /// How many unanswered requests of a session are told apart. Beyond that it still waits.
 const REQUESTS: usize = 64;
 /// How many running subagents of a session are counted. The oldest are the first to be taken for
@@ -701,10 +703,11 @@ impl State {
         self.number(&id);
     }
 
-    /// Makes room for one more session. The process with the most of them gives one up, so whoever
-    /// floods us only loses their own. First goes what the user would miss the least, the longest
-    /// silent before the others; then of those that wait for an answer the newest, as the flood came
-    /// after the one that counts. `false` if every session waits and has a process of its own.
+    /// Makes room for one more session. First goes what the user would miss the least, and of that the
+    /// longest silent. Whoever floods us loses their own before that: of others only what nobody would
+    /// miss goes, and only once all of the flood wait for an answer. If nothing else is left, the
+    /// process with the most sessions gives up the newest of those that wait, as a flood came after
+    /// the one that counts. `false` if every session waits and has a process of its own.
     fn make_room(&mut self) -> bool {
         if self.sessions.len() < SESSIONS {
             return true;
@@ -714,10 +717,15 @@ impl State {
             *counts.entry(s.process).or_default() += 1;
         }
         let most = counts.values().copied().max().unwrap_or(0);
-        let crowd = || self.sessions.iter().filter(|(_, s)| counts[&s.process] == most);
-        let spare = crowd().filter_map(|(id, s)| Some(((s.worth()?, s.heard), id))).min();
-        let last = spare.map(|(_, id)| id).or_else(|| {
-            crowd().filter(|_| most > 1).max_by_key(|(_, s)| s.wait).map(|(id, _)| id)
+        let crowd = |s: &Session| counts[&s.process] == most;
+        let flood = most > CROWD;
+        let spare = self.sessions.iter().filter_map(|(id, s)| {
+            let ((rank, bell), other) = (s.worth()?, !crowd(s));
+            (!flood || !other || rank == 0).then_some(((flood && other, rank, other, bell, s.heard), id))
+        });
+        let last = spare.min().map(|(_, id)| id).or_else(|| {
+            let waiting = self.sessions.iter().filter(|(_, s)| most > 1 && crowd(s));
+            waiting.max_by_key(|(_, s)| s.wait).map(|(id, _)| id)
         });
         let Some(last) = last.cloned() else { return false };
         self.remove(&last);
@@ -3593,7 +3601,9 @@ mod tests {
                 s.apply_from(Some(3), event(&format!("x{n}"), flood.clone()), t + ms(n as u64));
             }
             assert_eq!(s.sessions.len(), SESSIONS);
-            assert!(s.alerting("real") && s.knows("idle"), "{flood:?}");
+            // One that has nothing to say goes before any that waits, whoever that is.
+            let waits = matches!(flood, Kind::Waiting { .. });
+            assert!(s.alerting("real") && s.knows("idle") != waits, "{flood:?}");
             // A real one that comes later gets in as well.
             s.apply_from(Some(4), event("late", waiting("Write", json!(1))), t + secs(9));
             assert!(s.alerting("late") && s.alerting("real") && s.sessions.len() == SESSIONS, "{flood:?}");
@@ -3703,5 +3713,34 @@ mod tests {
         assert_eq!(tool_label("mcp__x__\u{202e}a\u{61c}b\u{200b}\n\u{1b}c\u{2066}"), "ab c");
         assert_eq!(tool_label(&"ş".repeat(99)), "ş".repeat(40));
         assert_eq!(tool_label("\u{200b}"), "");
+    }
+
+    #[test]
+    fn one_that_waits_outlasts_what_nobody_would_miss() {
+        let t = Instant::now();
+        // All conversations of agy run in one process, and every other session has its own.
+        for others in [Kind::Interrupted, Kind::Working, done()] {
+            let mut s = State::new();
+            for id in ["a", "b", "c"] {
+                s.apply_from(Some(1), event(id, waiting("Bash", json!(1))), t);
+            }
+            for n in s.sessions.len()..SESSIONS {
+                s.apply_from(Some(n as u32 + 10), event(&format!("x{n}"), others.clone()), t);
+            }
+            for n in 0..9 {
+                s.apply_from(Some(n + 1000), event(&format!("y{n}"), others.clone()), t + ms(1));
+                assert!(s.knows(&format!("y{n}")), "{others:?}");
+            }
+            assert!(["a", "b", "c"].iter().all(|id| s.alerting(id)), "{others:?}");
+            assert_eq!(s.sessions.len(), SESSIONS);
+        }
+        // Not even for a process with a crowd of them, as long as there is one the user has seen.
+        let mut s = State::new();
+        s.apply_from(Some(2), event("seen", Kind::Interrupted), t);
+        for n in 1..SESSIONS {
+            s.apply_from(Some(1), event(&format!("x{n}"), waiting("Bash", json!(1))), t);
+        }
+        s.apply_from(Some(3), event("late", waiting("Bash", json!(1))), t);
+        assert!(!s.knows("seen") && s.sessions.values().filter(|s| s.phase.open()).count() == SESSIONS);
     }
 }

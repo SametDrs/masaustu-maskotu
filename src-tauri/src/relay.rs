@@ -201,9 +201,11 @@ fn agent() -> Option<u32> {
     pick_agent(std::process::id(), &processes().ok()?, created)
 }
 
-/// Whether `pid` started `child`, itself or through others. Both have to be running still.
-pub fn started(pid: u32, child: u32) -> bool {
-    processes().is_ok_and(|list| above(child, &list, created).any(|(above, _)| above == pid))
+/// The processes that started each of these, itself or through others, the nearest first. None for
+/// one that does not run any more. One look at all processes does for however many.
+pub fn starters(children: &[u32]) -> Vec<Vec<u32>> {
+    let list = if children.is_empty() { Processes::new() } else { processes().unwrap_or_default() };
+    children.iter().map(|child| above(*child, &list, created).map(|(pid, _)| pid).collect()).collect()
 }
 
 /// The processes above `pid` with their programs, the nearest first, as far as that is certain.
@@ -544,12 +546,17 @@ mod tests {
 
     #[test]
     fn only_what_is_above_a_process_started_it() {
+        let started = |pid, child| starters(&[child])[0].contains(&pid);
         let (own, parent) = (std::process::id(), starter());
         assert!(started(parent, own));
         for other in [own, 0, 4] {
             assert!(!started(other, own), "{other}");
         }
         assert!(!started(own, parent));
+        // Each has its own.
+        let of = starters(&[own, u32::MAX - 3, parent]);
+        assert_eq!((of[0][0], &of[1], &of[0][1..]), (parent, &vec![], of[2].as_slice()));
+        assert!(starters(&[]).is_empty());
     }
 
     #[test]

@@ -24,7 +24,7 @@ use crate::window::{self, Life};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -425,7 +425,7 @@ pub enum Move {
 #[derive(Default)]
 struct Terminal {
     pid: u32,
-    /// Creation time of the process. Not known if that had ended by the time its event was handled.
+    /// Creation time of the process, or `NEVER`. `None` as long as Windows would not tell.
     created: Option<u64>,
     window: Option<isize>,
     /// Where Warp shows it, if it said so. Only in memory.
@@ -445,13 +445,17 @@ struct Terminal {
     gone: bool,
 }
 
+/// Stands for the creation time of a process that had ended by the time its event was handled.
+/// Whatever runs under its id later was made at another time.
+const NEVER: u64 = 0;
+
 impl Terminal {
     /// Whether the process has ended.
-    fn ended(&self, desktop: &impl Desktop) -> bool {
+    fn ended(&mut self, desktop: &impl Desktop) -> bool {
         match desktop.life(self.pid) {
             Life::Gone => true,
-            // Whatever runs under an id whose process had ended came after that.
-            Life::Running(created) => self.created != Some(created),
+            // One that Windows would not tell of at first is known from here on.
+            Life::Running(created) => *self.created.get_or_insert(created) != created,
             Life::Unknown => self.window.is_some_and(|w| !desktop.alive(w)),
         }
     }
@@ -694,16 +698,19 @@ impl<D: Desktop> Engine<D> {
         let pid = pid?;
         let created = match self.desktop.life(pid) {
             Life::Running(created) => Some(created),
-            Life::Gone | Life::Unknown => None,
+            Life::Gone => Some(NEVER),
+            Life::Unknown => None,
         };
         let terminal = self.terminals.entry(session.clone()).or_default();
-        if terminal.pid != pid || (created.is_some() && terminal.created != created) {
+        let other = |known| created.is_some_and(|created| created != NEVER && created != known);
+        if terminal.pid != pid || terminal.created.is_some_and(other) {
             // Resumed before that was seen. The bell went with the old process.
             if terminal.gone {
                 self.state.reset_bell(&session);
             }
             *terminal = Terminal { pid, created, first: self.lookups + 1, ..Terminal::default() };
         }
+        terminal.created = terminal.created.or(created);
         if submitted {
             terminal.front = self.desktop.foreground();
         }
@@ -752,6 +759,13 @@ impl<D: Desktop> Engine<D> {
             if !keep {
                 terminal.window = window;
             }
+        }
+    }
+
+    /// There was no room for this lookup, so nothing waits for its answer. The next event asks again.
+    pub fn unasked(&mut self, session: &str, lookup: u64) {
+        if let Some(terminal) = self.terminals.get_mut(session).filter(|t| t.newest == lookup) {
+            (terminal.pending, terminal.asked) = (false, None);
         }
     }
 
@@ -2023,8 +2037,10 @@ fn run_engine(overlay: Overlay, tray: Tray, rx: Receiver<Message>, tx: Sender<Me
                 if let Some((session, pid)) = lookup {
                     let prefer = engine.preferred(&session);
                     let number = engine.lookup(&session);
-                    // With too many before it, a later event of the session asks again.
-                    let _ = lookups.try_send(Lookup { session, pid, number, prefer });
+                    let asked = lookups.try_send(Lookup { session, pid, number, prefer });
+                    if let Err(TrySendError::Full(l) | TrySendError::Disconnected(l)) = asked {
+                        engine.unasked(&l.session, l.number);
+                    }
                 }
             }
             Ok(Message::Window(session, number, found)) => engine.window(&session, number, found),
@@ -6934,5 +6950,54 @@ mod tests {
         drop(first);
         assert_eq!(send(0), 0);
         assert!(queue.try_iter().count() >= EVENTS);
+    }
+
+    #[test]
+    fn a_process_that_windows_would_not_tell_of_at_first_is_not_dead() {
+        let t = Instant::now();
+        let fake = Fake::default();
+        let mut e = Engine::new(fake.clone());
+        fake.lives.borrow_mut().insert(1, Life::Unknown);
+        e.event(event("a", waiting()), Some(1), t);
+        found(&mut e, "a", Some(10));
+        fake.lives.borrow_mut().insert(1, Life::Running(5));
+        e.tick(t);
+        assert!(e.state.alerting("a"));
+        // Nor is it another one, so its window is kept.
+        e.event(event("a", waiting()), Some(1), t + ms(1));
+        assert_eq!(e.terminals["a"].window, Some(10));
+        // From here on it is known.
+        fake.lives.borrow_mut().insert(1, Life::Running(6));
+        e.tick(t + ms(2));
+        assert!(!e.state.knows("a"));
+    }
+
+    #[test]
+    fn the_last_words_of_a_process_do_not_cost_it_its_window() {
+        let t = Instant::now();
+        let (mut e, fake) = engine(&[("a", 1, 10)], t);
+        fake.lives.borrow_mut().insert(1, Life::Gone);
+        e.event(event("a", Kind::Done { background: false }), Some(1), t);
+        assert_eq!(e.terminals["a"].window, Some(10));
+        fake.lives.borrow_mut().insert(1, Life::Running(99));
+        e.tick(t);
+        assert!(e.terminals.get("a").is_none_or(|t| t.gone));
+    }
+
+    #[test]
+    fn a_lookup_that_found_no_room_is_asked_for_again() {
+        let t = Instant::now();
+        let mut e = Engine::new(Fake::default());
+        assert!(e.event(event("a", waiting()), Some(1), t).is_some());
+        let first = e.lookup("a");
+        // It is on its way, so another is not needed.
+        assert!(e.event(event("a", waiting()), Some(1), t).is_none());
+        // Of an older one nothing is expected any more.
+        e.unasked("a", first - 1);
+        assert!(e.terminals["a"].pending);
+        e.unasked("a", first);
+        assert!(!e.terminals["a"].pending);
+        assert!(e.event(event("a", waiting()), Some(1), t).is_some());
+        e.unasked("b", 1);
     }
 }

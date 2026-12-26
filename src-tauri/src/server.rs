@@ -12,6 +12,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::serve::{IncomingStream, Listener};
 use axum::Router;
+use std::collections::VecDeque;
 use std::future::{poll_fn, Future};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::pin::Pin;
@@ -22,6 +23,7 @@ use std::time::{Duration, Instant};
 use tokio::io::{self, AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, Mutex, OwnedSemaphorePermit, Semaphore};
+use tokio::task::spawn_blocking;
 use tokio::time::{sleep, Sleep};
 
 pub const PORT: u16 = 47831;
@@ -33,14 +35,25 @@ pub const PANE_HEADER: &str = "Yaratik-Bolme";
 /// was given and has answered, and losing the end of one leaves its session waiting. What it answered
 /// goes on to Claude, whose API takes no request above 32 MB.
 const BODY_LIMIT: usize = 32 * 1024 * 1024;
-/// Only one body above this is kept at a time.
+/// How much of all bodies together is kept, in bytes. What finds no room is dropped at once: nobody
+/// waits for the end of another one's body.
+static ROOM: Semaphore = Semaphore::const_new(4 * BODY_LIMIT);
+/// Of the bodies above this only one is parsed at a time. That takes a while, and a lot of memory.
 const SMALL: usize = 64 * 1024;
 static LARGE: Mutex<()> = Mutex::const_new(());
+/// How much of a stranger's body is read before the answer.
+const STRANGE: usize = 1024 * 1024;
 
 /// How many connections are open at once. A hook is done in milliseconds, so one more only waits.
 const PLACES: usize = 32;
 /// The same for those of nobody we know. One more is hung up on, and they take no place of the others.
 const STRANGERS: usize = 4;
+/// How many connections are looked up together.
+const CROWD: usize = 256;
+/// The pause before the next look while strangers crowd the door. More of them come together then.
+const BREATH: Duration = Duration::from_millis(5);
+/// Time between looks at a clock that was set back while we started.
+const CLOCK_POLL: Duration = Duration::from_millis(100);
 /// How long a connection is listened to. Whoever has a hook for us sends it at once, and gives up on
 /// us after two seconds.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -49,8 +62,8 @@ const PATIENCE: Duration = Duration::from_secs(5);
 pub type Report = (Event, Option<u32>, Option<Pane>);
 type Sender = mpsc::Sender<Report>;
 type Shared = (Sender, Arc<Heard>);
-/// Tells the process of a client, by its address and our port: `peer::client`.
-type Lookup = fn(SocketAddr, u16) -> Option<u32>;
+/// Tells the clients by their addresses and our port: `look`.
+type Lookup = fn(&[SocketAddr], u16) -> Vec<Option<Client>>;
 
 /// When each source was last heard from. Only the time, and only in memory. Atomic, so that noting
 /// it never makes a hook wait.
@@ -95,6 +108,23 @@ impl Heard {
     }
 }
 
+/// A process of the user at the other end of a connection.
+#[derive(Debug, Clone)]
+struct Client {
+    pid: u32,
+    /// Those that started it, the nearest first.
+    above: Vec<u32>,
+}
+
+/// All that is asked about the processes, and only here: a relay may be gone before its report is read.
+fn look(addresses: &[SocketAddr], port: u16) -> Vec<Option<Client>> {
+    let pids = peer::clients(addresses, port);
+    let known: Vec<_> = pids.iter().flatten().copied().collect();
+    let mut above = relay::starters(&known).into_iter();
+    let mut client = |pid| Client { pid, above: above.next().unwrap_or_default() };
+    pids.into_iter().map(|pid| pid.map(&mut client)).collect()
+}
+
 /// Our open port. Finds out who is there before a word is read.
 struct Door {
     listener: TcpListener,
@@ -103,6 +133,10 @@ struct Door {
     patience: Duration,
     places: Arc<Semaphore>,
     strangers: Arc<Semaphore>,
+    /// Looked up, and not let in yet.
+    known: VecDeque<(TcpStream, Caller)>,
+    /// A stranger was hung up on since the last look.
+    crowded: bool,
 }
 
 impl Door {
@@ -110,21 +144,44 @@ impl Door {
         Ok(Self {
             port: listener.local_addr()?.port(),
             listener,
-            lookup: peer::client,
+            lookup: look,
             patience: PATIENCE,
             places: Arc::new(Semaphore::new(PLACES)),
             strangers: Arc::new(Semaphore::new(STRANGERS)),
+            known: VecDeque::new(),
+            crowded: false,
         })
+    }
+
+    /// Waits until somebody is there, and looks up all who are. With thousands of sockets on this
+    /// computer a look takes some 20 ms, so it must neither be taken for each of a crowd nor on the
+    /// threads that answer the others.
+    async fn meet(&mut self) {
+        if std::mem::take(&mut self.crowded) {
+            sleep(BREATH).await;
+        }
+        // Goes on after an error by itself.
+        let mut come = vec![Listener::accept(&mut self.listener).await];
+        while come.len() < CROWD {
+            let next = poll_fn(|cx| Poll::Ready(self.listener.poll_accept(cx))).await;
+            let Poll::Ready(Ok(next)) = next else { break };
+            come.push(next);
+        }
+        let addresses: Vec<_> = come.iter().map(|(_, address)| *address).collect();
+        let (lookup, port) = (self.lookup, self.port);
+        let clients = spawn_blocking(move || lookup(&addresses, port)).await.unwrap_or_default();
+        let callers = clients.into_iter().chain(std::iter::repeat(None)).map(Caller);
+        self.known.extend(come.into_iter().map(|(stream, _)| stream).zip(callers));
     }
 }
 
 /// The process at the other end, if it is one of the user's.
-#[derive(Debug, Clone, Copy)]
-struct Caller(Option<u32>);
+#[derive(Debug, Clone)]
+struct Caller(Option<Client>);
 
 impl Connected<IncomingStream<'_, Door>> for Caller {
     fn connect_info(stream: IncomingStream<'_, Door>) -> Self {
-        *stream.remote_addr()
+        stream.remote_addr().clone()
     }
 }
 
@@ -134,23 +191,24 @@ impl Listener for Door {
 
     async fn accept(&mut self) -> (Connection, Caller) {
         loop {
-            // Goes on after an error by itself.
-            let (stream, address) = Listener::accept(&mut self.listener).await;
-            // Takes less than a millisecond, and nobody else gets in meanwhile.
-            let caller = (self.lookup)(address, self.port);
-            let place = match caller {
+            let Some((stream, caller)) = self.known.pop_front() else {
+                self.meet().await;
+                continue;
+            };
+            let place = match caller.0 {
                 Some(_) => self.places.clone().acquire_owned().await.ok(),
                 None => self.strangers.clone().try_acquire_owned().ok(),
             };
             if let Some(place) = place {
                 let over = Box::pin(sleep(self.patience));
-                return (Connection { stream, over, _place: place }, Caller(caller));
+                return (Connection { stream, over, _place: place }, caller);
             }
+            self.crowded = true;
         }
     }
 
     fn local_addr(&self) -> io::Result<Caller> {
-        Ok(Caller(Some(std::process::id())))
+        Ok(Caller(None))
     }
 }
 
@@ -185,6 +243,10 @@ impl AsyncWrite for Connection {
 
 /// Listens on `127.0.0.1:port`. Fails if the port is taken.
 pub async fn serve(port: u16, tx: Sender, heard: Arc<Heard>) -> io::Result<()> {
+    // No relay would believe that the port is ours otherwise.
+    while peer::clock_is_behind() {
+        sleep(CLOCK_POLL).await;
+    }
     let door = Door::new(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?)?;
     serve_at(door, tx, heard).await
 }
@@ -223,8 +285,10 @@ async fn claude(
     body: Body,
 ) -> Response {
     // Before the body is read: it is kept only for those who may tell us something.
-    let Some((pid, pane)) = about(caller, &headers).await else { return refuse(body).await };
-    if let Some(event) = read(body, BODY_LIMIT, parse_claude).await {
+    let Some((pid, pane)) = caller.0.as_ref().and_then(|client| about(client, &headers)) else {
+        return refuse(caller, body).await;
+    };
+    if let Some(event) = read(body, &ROOM, BODY_LIMIT, parse_claude).await {
         heard.note(Agent::Claude);
         // A full channel drops the event: the hook must never wait for us.
         let _ = tx.try_send((event, Some(pid), pane));
@@ -232,29 +296,26 @@ async fn claude(
     passive()
 }
 
-/// The process of Claude Code that the caller speaks for, and the pane of Warp it runs in.
-async fn about(Caller(caller): Caller, headers: &HeaderMap) -> Option<(u32, Option<Pane>)> {
-    let caller = caller?;
-    let Some(told) = headers.get(PID_HEADER) else { return Some((caller, None)) };
-    let pid = told.to_str().ok()?.parse().ok()?;
-    if !speaks_for(pid, caller).await {
-        return None;
-    }
+/// The process of Claude Code that the client speaks for, and the pane of Warp it runs in. The client
+/// is that process itself, or was started by the one it names.
+fn about(client: &Client, headers: &HeaderMap) -> Option<(u32, Option<Pane>)> {
+    let Some(told) = headers.get(PID_HEADER) else { return Some((client.pid, None)) };
+    let pid = told.to_str().ok()?.parse().ok().filter(|pid| client.above.contains(pid))?;
     // Any process of the user can send one, so it is not taken as it comes.
     let pane = headers.get(PANE_HEADER).and_then(|pane| Pane::parse(pane.to_str().ok()?));
     Some((pid, pane))
 }
 
-/// Told by `relay.rs`, which is gone in a moment, so the body names the process of agy. The relay
-/// still waits for the reply, and nobody can speak for a process that did not start it.
+/// Told by `relay.rs`, which is gone in a moment, so the body names the process of agy. Nobody can
+/// speak for a process that did not start it.
 async fn agy(
     State((tx, heard)): State<Shared>,
-    ConnectInfo(Caller(caller)): ConnectInfo<Caller>,
+    ConnectInfo(caller): ConnectInfo<Caller>,
     body: Body,
 ) -> Response {
-    let Some(caller) = caller else { return refuse(body).await };
-    if let Some((event, pid)) = read(body, BODY_LIMIT, parse_agy).await {
-        if speaks_for(pid, caller).await {
+    let Some(client) = &caller.0 else { return refuse(caller, body).await };
+    if let Some((event, pid)) = read(body, &ROOM, BODY_LIMIT, parse_agy).await {
+        if client.above.contains(&pid) {
             heard.note(Agent::Agy);
             let _ = tx.try_send((event, Some(pid), None));
         }
@@ -262,36 +323,41 @@ async fn agy(
     passive()
 }
 
-/// Whether the client was started by `pid`. Walks all processes, so not on the threads that answer
-/// the other hooks.
-async fn speaks_for(pid: u32, client: u32) -> bool {
-    tokio::task::spawn_blocking(move || relay::started(pid, client)).await.unwrap_or(false)
-}
-
-/// The answer to one that is not believed: the same as to all others.
-async fn refuse(body: Body) -> Response {
-    read(body, 0, |_| None::<()>).await;
+/// The answer to one that is not believed: the same as to all others. The body is read before, or
+/// its sender may miss the answer, but nobody has to read whatever a stranger can think of.
+async fn refuse(Caller(client): Caller, mut body: Body) -> Response {
+    let mut left = if client.is_some() { usize::MAX } else { STRANGE };
+    while let Some(Ok(frame)) = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
+        let Some(rest) = left.checked_sub(frame.data_ref().map_or(0, |data| data.len())) else { break };
+        left = rest;
+    }
     passive()
 }
 
 /// What `parse` makes of the body. All of that is read, or its sender may miss the answer, but it is
-/// forgotten once it is longer than `limit`. `None` also if it does not come to an end in time.
-async fn read<T>(mut body: Body, limit: usize, parse: impl FnOnce(&[u8]) -> Option<T>) -> Option<T> {
-    let mut kept = Some(Vec::new());
-    let mut large = None;
+/// forgotten once it is longer than `limit` or finds no more room. `None` also if it does not come to
+/// an end in time.
+async fn read<T: Send + 'static>(
+    mut body: Body,
+    room: &Semaphore,
+    limit: usize,
+    parse: impl FnOnce(&[u8]) -> Option<T> + Send + 'static,
+) -> Option<T> {
+    let mut kept = Some((Vec::new(), room.try_acquire_many(0).ok()?));
     while let Some(frame) = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
         let Ok(data) = frame.ok()?.into_data() else { continue };
-        kept = kept.filter(|kept| kept.len() + data.len() <= limit);
-        let Some(kept) = &mut kept else {
-            large = None;
-            continue;
-        };
-        if large.is_none() && kept.len() + data.len() > SMALL {
-            large = Some(LARGE.lock().await);
-        }
-        kept.extend_from_slice(&data);
+        kept = kept.filter(|(kept, _)| kept.len() + data.len() <= limit).and_then(|(mut kept, mut place)| {
+            place.merge(room.try_acquire_many(data.len().try_into().ok()?).ok()?);
+            kept.extend_from_slice(&data);
+            Some((kept, place))
+        });
     }
-    parse(&kept?)
+    let (kept, _place) = kept?;
+    if kept.len() <= SMALL {
+        return parse(&kept);
+    }
+    let _alone = LARGE.lock().await;
+    spawn_blocking(move || parse(&kept)).await.ok()?
 }
 
 /// The answer without an opinion.
@@ -540,6 +606,11 @@ mod tests {
         assert!(Runtime::new().unwrap().block_on(serve(port, tx, Arc::default())).is_err());
     }
 
+    /// To this look all are strangers.
+    fn nobody(addresses: &[SocketAddr], _: u16) -> Vec<Option<Client>> {
+        vec![None; addresses.len()]
+    }
+
     /// What comes back on a connection until its end.
     fn answer(mut stream: TcpStream) -> String {
         stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
@@ -556,12 +627,12 @@ mod tests {
 
     #[test]
     fn a_stranger_is_answered_like_everybody_and_not_believed() {
-        let (_runtime, port, mut rx, heard) = start_at(4, |door| door.lookup = |_, _| None);
+        let (_runtime, port, mut rx, heard) = start_at(4, |door| door.lookup = nobody);
         let host = format!("127.0.0.1:{port}");
         let starter = relay::starter();
         // Whatever it says of itself.
         for about in ["", &format!("{PID_HEADER}: {starter}\r\n")] {
-            for body in [VALID, "{not json", &" ".repeat(BODY_LIMIT + 1)] {
+            for body in [VALID, "{not json", &" ".repeat(STRANGE)] {
                 assert_eq!(post(port, &host, about, body), (200, "{}".into()));
             }
         }
@@ -573,7 +644,8 @@ mod tests {
     #[test]
     fn a_process_is_not_the_one_that_only_has_its_id() {
         // The caller is known, but neither is nor was started by the one it names.
-        let (_runtime, port, mut rx, _) = start_at(4, |door| door.lookup = |_, _| Some(4));
+        let client = |_: &[SocketAddr], _| vec![Some(Client { pid: 4, above: vec![] })];
+        let (_runtime, port, mut rx, _) = start_at(4, |door| door.lookup = client);
         let host = format!("127.0.0.1:{port}");
         let about = format!("{PID_HEADER}: {}\r\n", relay::starter());
         assert_eq!(post(port, &host, &about, VALID), (200, "{}".into()));
@@ -636,7 +708,10 @@ mod tests {
         // The first forty connections.
         static ASKED: AtomicU64 = AtomicU64::new(0);
         let (_runtime, port, mut rx, _) = start_at(4, |door| {
-            door.lookup = |address, port| peer::client(address, port).filter(|_| ASKED.fetch_add(1, Relaxed) >= 40);
+            door.lookup = |addresses, port| {
+                let clients = look(addresses, port).into_iter();
+                clients.map(|client| client.filter(|_| ASKED.fetch_add(1, Relaxed) >= 40)).collect()
+            };
             door.strangers = Arc::new(Semaphore::new(2));
         });
         let strangers: Vec<_> = (0..40).map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap()).collect();
@@ -667,5 +742,86 @@ mod tests {
             }
         });
         assert_eq!(std::iter::from_fn(|| rx.try_recv().ok()).count(), 4);
+    }
+
+    #[test]
+    fn a_relay_may_be_gone_before_its_report_is_read() {
+        // Neither process exists, so nothing about them can be asked any more.
+        const GONE: u32 = u32::MAX - 3;
+        const STARTER: u32 = GONE - 4;
+        let client = |_: &[SocketAddr], _| vec![Some(Client { pid: GONE, above: vec![7, STARTER] })];
+        let (_runtime, port, mut rx, _) = start_at(4, |door| door.lookup = client);
+        let host = format!("127.0.0.1:{port}");
+        assert_eq!(post(port, &host, &format!("{PID_HEADER}: {STARTER}\r\n"), VALID).0, 200);
+        assert_eq!(rx.try_recv().unwrap().1, Some(STARTER));
+        assert_eq!(post_to("agy", port, &host, "", &from_agy(STARTER)).0, 200);
+        assert_eq!(rx.try_recv().unwrap().1, Some(STARTER));
+    }
+
+    #[test]
+    fn a_crowd_is_looked_up_together() {
+        static LOOKS: AtomicU64 = AtomicU64::new(0);
+        let (_runtime, port, mut rx, _) = start_at(4, |door| {
+            door.lookup = |addresses, port| {
+                LOOKS.fetch_add(1, Relaxed);
+                std::thread::sleep(Duration::from_millis(50));
+                // Whoever comes alone is one of the user's.
+                if addresses.len() == 1 { look(addresses, port) } else { nobody(addresses, port) }
+            };
+        });
+        let crowd: Vec<_> = (0..80).map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap()).collect();
+        std::thread::sleep(Duration::from_millis(600));
+        // One by one they would take four seconds.
+        assert!(LOOKS.load(Relaxed) < 12, "{LOOKS:?}");
+        assert_eq!(post(port, &format!("127.0.0.1:{port}"), "", VALID).0, 200);
+        assert!(rx.try_recv().is_ok());
+        drop(crowd);
+    }
+
+    #[test]
+    fn a_stranger_cannot_make_us_read_for_ever() {
+        let (_runtime, port, _rx, _) = start_at(4, |door| door.lookup = nobody);
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.set_write_timeout(Some(Duration::from_secs(10))).unwrap();
+        stream.write_all(head(port, "claude", usize::MAX >> 1).as_bytes()).unwrap();
+        let start = Instant::now();
+        let sent = (0..).take_while(|_| stream.write_all(&[b' '; 64 * 1024]).is_ok()).count();
+        // Some of it is only on its way.
+        assert!(sent * 64 * 1024 < 32 * STRANGE && start.elapsed() < PATIENCE, "{sent} {:?}", start.elapsed());
+    }
+
+    #[test]
+    fn nobody_waits_for_the_end_of_another_large_body() {
+        let (_runtime, port, mut rx) = start(4);
+        let mut slow = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(slow, "{}{}", head(port, "claude", 9 * SMALL), " ".repeat(3 * SMALL)).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        let start = Instant::now();
+        let body = format!("{VALID}{}", " ".repeat(3 * SMALL));
+        assert_eq!(post(port, &format!("127.0.0.1:{port}"), "", &body), (200, "{}".into()));
+        assert!(rx.try_recv().is_ok() && start.elapsed() < Duration::from_secs(2));
+        drop(slow);
+    }
+
+    #[test]
+    fn a_body_without_room_is_dropped_and_leaves_room_behind() {
+        let room = Semaphore::new(3 * SMALL);
+        let read = |length: usize, limit: usize| {
+            let runtime = Runtime::new().unwrap();
+            let body = Body::from("x".repeat(length));
+            runtime.block_on(read(body, &room, limit, |body| Some(body.len())))
+        };
+        for length in [0, 1, SMALL, 3 * SMALL] {
+            assert_eq!(read(length, BODY_LIMIT), Some(length));
+            assert_eq!(room.available_permits(), 3 * SMALL);
+        }
+        assert_eq!(read(3 * SMALL + 1, BODY_LIMIT), None);
+        assert_eq!(read(9, 8), None);
+        assert_eq!(room.available_permits(), 3 * SMALL);
+        // Others have it.
+        let others = room.try_acquire_many(3 * SMALL as u32 - 5).unwrap();
+        assert_eq!((read(5, BODY_LIMIT), read(6, BODY_LIMIT)), (Some(5), None));
+        drop(others);
+        assert_eq!(room.available_permits(), 3 * SMALL);
     }
 }

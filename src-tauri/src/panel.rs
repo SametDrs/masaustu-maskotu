@@ -228,6 +228,15 @@ pub fn set_home(app: AppHandle, home: Home, screen: Option<String>) -> Result<()
     change(&app, |settings| (settings.home, settings.screen) = (Some(home), screen))
 }
 
+/// The creature was thrown further than ever. The pages are not told: they have nothing to change.
+#[tauri::command(async)]
+pub fn set_throw_record(store: State<'_, Store>, record: u32) -> Result<(), String> {
+    if !store.with(|settings| settings.beaten_by(record)) {
+        return Err("Bu bir rekor değil.".into());
+    }
+    store.change(|settings| settings.throw_record = settings.throw_record.max(record), |_| {})
+}
+
 #[tauri::command(async)]
 pub fn reset_home(app: AppHandle) -> Result<(), String> {
     change(&app, |settings| (settings.home, settings.screen) = (None, None))

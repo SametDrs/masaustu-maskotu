@@ -43,6 +43,7 @@ pub fn run() {
             panel::ready,
             panel::custom_mascot,
             panel::set_home,
+            panel::set_throw_record,
             panel::meet,
             panel::open_settings,
             panel::reset_home,

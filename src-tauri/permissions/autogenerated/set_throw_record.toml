@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-throw-record"
+description = "Enables the set_throw_record command without any pre-configured scope."
+commands.allow = ["set_throw_record"]
+
+[[permission]]
+identifier = "deny-set-throw-record"
+description = "Denies the set_throw_record command without any pre-configured scope."
+commands.deny = ["set_throw_record"]

@@ -61,6 +61,9 @@ export const TIMED = {
   ],
 };
 
+/** Said on landing instead of the others, after the longest throw so far. */
+export const recordLine = (pixels: number) => `${pixels.toLocaleString("tr-TR")} piksel, yeni rekor!`;
+
 const timed = (hour: number) => (hour >= 0 && hour < 5 ? TIMED.night : hour >= 6 && hour < 10 ? TIMED.morning : []);
 
 const MOST_LINES = 20; // of the user's own for one occasion, as in settings.rs

@@ -8,11 +8,11 @@ import { type Arrival, Crossing, LATE, PATIENCE } from "./crossing";
 import { Drag, POKE_SLOP } from "./drag";
 import { fliesOn, type Flight, fly, onward, Throw, thrown } from "./flight";
 import { homeOn, Homes } from "./homes";
-import { burst, Celebration, type Worked } from "./confetti";
+import { burst, Celebration, smallBurst, type Worked } from "./confetti";
 import { type Job, Jobs } from "./job";
 import { kindOf, knock } from "./knock";
 import { latest } from "./latest";
-import { AWAKE_FOR, type Occasion, Shake, Speaker, wakeAfter } from "./lines";
+import { AWAKE_FOR, type Occasion, recordLine, Shake, Speaker, wakeAfter } from "./lines";
 import { Train } from "./train";
 import { emptyBelow, floats, mascotUrl, pictureFor, working, type Mood } from "./mascot";
 import { bearsMenu, Menu, RightClick, type Act } from "./menu";
@@ -23,6 +23,7 @@ import {
 import { differs, knockMove, LENGTH, movesFor, peekPose, peeks, PEEK_WAIT, stillPeeks, swing, type Move } from "./moves";
 import { LINGER, Pet } from "./pet";
 import { cornered, HOLD_FOR, PHRASE_FOR, CALM_AFTER, Poke } from "./poke";
+import { ThrowRecord } from "./record";
 import { bears, newest, SAMPLE, Still, stillWanted, Visit, type Row } from "./sessions";
 import { DEFAULTS, type Settings } from "./settings";
 import { Waiting } from "./waiting";
@@ -65,6 +66,7 @@ const LOOK_FOR = 5000;
 
 const drag = new Drag();
 const hand = new Throw(); // how fast it goes
+const record = new ThrowRecord();
 const shake = new Shake();
 const poke = new Poke();
 const speaker = new Speaker();
@@ -236,6 +238,7 @@ function cross(to: Monitor, keep: boolean) {
 /** The window is on a monitor it was asked to go to. The creature goes on from the same spot of the
  *  desktop, also if that comes too late: it lives where the window is. */
 function arrive(monitor: Monitor, { how, keep }: Arrival) {
+  if (how === "late") record.cut();
   if (how === "late" && !drag.active) abandon();
   const from = here();
   const over = (spot: Spot) => fromDesktop(toDesktop(spot, from), monitor);
@@ -264,6 +267,7 @@ function arrive(monitor: Monitor, { how, keep }: Arrival) {
 /** The window did not come in time: the creature stays on this side. */
 function giveUp() {
   const keep = crossing.giveUp();
+  record.cut(); // it is put back
   endWait();
   goOn(keep);
 }
@@ -593,6 +597,7 @@ function startFall() {
 /** Lets it fly on as fast as the hand was. */
 function startFlight(velocity: Spot) {
   flight = { velocity, age: 0, chute: false };
+  record.start();
   creature.classList.add("falling");
   say(quip("throw"), { flying: true });
 }
@@ -608,6 +613,7 @@ function beside(side: "left" | "right"): Monitor | undefined {
 function soar(from: Flight, dt: number) {
   const sides = { left: beside("left"), right: beside("right") };
   const next = fly(pose, from, screen, { left: !!sides.left, right: !!sides.right }, dt);
+  record.moved(next.pose.x - pose.x);
   pose = next.pose;
   flight = next.flight;
   creature.classList.toggle("chute", flight.chute);
@@ -615,10 +621,20 @@ function soar(from: Flight, dt: number) {
   if (to) return cross(to, true);
   if (!next.landed) return;
   pose = { ...inside(pose, screen), tilt: 0 }; // the ground puts it upright
+  const best = record.land();
   cutFlight();
   target = place(); // not `retarget`: a poked one has to land, too
   play(["drop"]);
-  if (Math.random() < 0.5) sayNext(quip("land"));
+  if (best && isTauri()) void invoke("set_throw_record", { record: best.distance }).catch(console.error);
+  if (best?.beaten) cheer(best.distance);
+  else if (Math.random() < 0.5) sayNext(quip("land"));
+}
+
+/** Tells of a new record, unless it may not chat. */
+function cheer(distance: number) {
+  if (!maySpeak()) return;
+  if (!reducedMotion.matches) smallBurst({ x: pose.x, y: pose.y - pose.size / 2 }, pose.size);
+  sayNext(recordLine(distance));
 }
 
 /** Ends a throw where it is, if there is one: its place is right below. */
@@ -648,6 +664,7 @@ function stopFall(): boolean {
   }
   if (flight && phraseTimer === undefined) hush(); // it was only for the flight by now
   falling = flight = undefined;
+  record.cut();
   creature.classList.remove("falling", "chute");
   return fell;
 }
@@ -1213,6 +1230,7 @@ function dragging() {
     letGo(true); // the last ending may have been missed
     if (crossing.waiting) return; // it is not to be seen, and gone in a moment
     holding = event.pointerId;
+    record.cut(); // caught, even if it is let go in the same place
     creature.setPointerCapture(holding);
     const pointer = pointerOf(event, toDesktop(pose, here()));
     grabbed = here();
@@ -1265,6 +1283,8 @@ function dragging() {
 }
 
 function applySettings(next: Settings) {
+  record.learn(next.throw_record);
+  next = { ...next, throw_record: settings.throw_record }; // so that a new one changes nothing here
   if (homes.outdated(next)) next = { ...next, home: settings.home, screen: settings.screen };
   const moved = JSON.stringify(next.home) !== JSON.stringify(settings.home);
   // The app also echoes a drop back; that changes nothing.

@@ -25,6 +25,8 @@ export type Settings = {
   update: boolean;
   /** Whether recordings and shared screens show neither the creature nor the settings window. */
   hide_from_capture: boolean;
+  /** The longest throw, in CSS pixels; 0 without one. */
+  throw_record: number;
   /** The user's own phrases, said besides the built-in ones. */
   lines: Record<Occasion, string[]>;
 };
@@ -43,6 +45,7 @@ export const DEFAULTS: Settings = {
   linger: true,
   update: true,
   hide_from_capture: false,
+  throw_record: 0,
   lines: { wake: [], hit: [], shake: [], throw: [], land: [] },
 };
 

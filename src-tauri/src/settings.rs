@@ -176,6 +176,8 @@ pub struct Settings {
     pub update: bool,
     /// Whether recordings and shared screens show neither the creature nor the settings window.
     pub hide_from_capture: bool,
+    /// The longest throw, in CSS pixels; 0 without one.
+    pub throw_record: u32,
     pub lines: Lines,
     /// The version of the app that last told that nothing is linked. Not for the pages.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -187,6 +189,9 @@ pub struct Settings {
 
 /// Off, a few, or (255) all of them.
 pub const HELPER_LIMITS: [u8; 5] = [0, 2, 4, 8, u8::MAX];
+
+/// No throw gets this far.
+const MOST_THROWN: u32 = 1_000_000;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -204,6 +209,7 @@ impl Default for Settings {
             linger: true,
             update: true,
             hide_from_capture: false,
+            throw_record: 0,
             lines: Lines::default(),
             met: None,
             tried: None,
@@ -212,6 +218,11 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Whether a throw this long is a new record.
+    pub fn beaten_by(&self, throw: u32) -> bool {
+        throw > self.throw_record && throw <= MOST_THROWN
+    }
+
     /// Whatever cannot be used, up to the whole text, is replaced by its default.
     fn parse(text: &str) -> Self {
         fn field<T: DeserializeOwned>(value: &Value, key: &str) -> Option<T> {
@@ -236,6 +247,9 @@ impl Settings {
             update: field(&value, "update").unwrap_or(default.update),
             hide_from_capture: field(&value, "hide_from_capture")
                 .unwrap_or(default.hide_from_capture),
+            throw_record: field(&value, "throw_record")
+                .filter(|v| *v <= MOST_THROWN)
+                .unwrap_or(default.throw_record),
             lines: Lines::parse(value.get("lines")),
             met: field(&value, "met"),
             tried: field(&value, "tried"),
@@ -570,6 +584,25 @@ mod tests {
     }
 
     #[test]
+    fn a_strange_record_is_none_and_costs_only_itself() {
+        for record in ["-1", "1000001", "1e30", "99999999999", "3240.5", r#""3240""#, "null", "[]", "{}"] {
+            let text = format!(r#"{{"volume": 7, "throw_record": {record}}}"#);
+            assert_eq!(Settings::parse(&text), Settings { volume: 7, ..Settings::default() }, "{text}");
+        }
+        assert_eq!(Settings::parse("{}").throw_record, 0);
+        assert_eq!(Settings::parse(r#"{"throw_record": 3240}"#).throw_record, 3240);
+    }
+
+    #[test]
+    fn only_a_longer_throw_beats_the_record() {
+        let settings = Settings { throw_record: 900, ..Settings::default() };
+        assert!(settings.beaten_by(901) && settings.beaten_by(MOST_THROWN));
+        for throw in [0, 899, 900, MOST_THROWN + 1, u32::MAX] {
+            assert!(!settings.beaten_by(throw), "{throw}");
+        }
+    }
+
+    #[test]
     fn own_lines_are_trimmed_and_limited() {
         let long = "🐢".repeat(81);
         let many: Vec<String> = (0..25).map(|i| i.to_string()).collect();
@@ -622,6 +655,7 @@ mod tests {
             linger: false,
             update: false,
             hide_from_capture: true,
+            throw_record: 3240,
             lines: Lines { land: vec!["Yine!".into()], ..Lines::default() },
             met: Some("0.0.1".into()),
             tried: Some(Tried { version: "0.0.2".into(), at: 1_800_000_000 }),

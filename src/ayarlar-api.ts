@@ -24,7 +24,7 @@ export type Panel = {
   version: string;
 };
 
-export type Change = Partial<Omit<Settings, "home" | "lines">> & { lines?: Partial<Settings["lines"]> };
+export type Change = Partial<Omit<Settings, "home" | "lines" | "throw_record">> & { lines?: Partial<Settings["lines"]> };
 
 /** What the page asks of the app. Everything that can fail rejects with a text for the user. */
 export type Api = {

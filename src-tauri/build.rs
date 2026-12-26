@@ -14,6 +14,7 @@ fn main() {
         "ready",
         "custom_mascot",
         "set_home",
+        "set_throw_record",
         "meet",
         "open_settings",
         "reset_home",

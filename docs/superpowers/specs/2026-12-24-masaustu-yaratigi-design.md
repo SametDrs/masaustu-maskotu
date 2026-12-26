@@ -145,6 +145,8 @@ Samet istedi (2026-12-26, 0.5.0). Amaç maskotla oynamak ve onu istenen ekrana a
 - İndiği ekran yeni evidir ve hatırlanır (Samet'in kararı). Uyarı yine videonun ekranında çıkar; video yoksa evinin ekranında. Bitince evine döner.
 - Evinin ekranı çıkarılırsa ana ekranda durur, takılınca geri gider. Konum sıfırlama ana ekrana döndürür.
 - Uçarken yeniden tutulabilir. Ortaya gelme ya da gizlenme uçuşu keser. Windows'ta animasyonlar kapalıysa fırlatma yoktur.
+- Fırlatma rekoru (0.8.0): uçarken yatayda aldığı yol, sayfanın pikseliyle ölçülür; ölçek değiştirmez. Kenardan sekince yol toplanır, ekran değiştirirken pencerenin sıçraması sayılmaz. Rekor kırılınca inişte söyler ve küçük bir konfeti çıkar. İlk geçerli fırlatma sessizce kaydedilir; 500 pikselin altı hiç sayılmaz.
+- Yalnızca inişle biten uçuş sayılır. Havada basılan ya da tutulan, uyarının, gizlenmenin ya da zamanında olmayan ekran geçişinin kestiği uçuş sayılmaz. Susturulmuşken ya da uyarı varken rekor kaydedilir ama söylenmez, konfeti çıkmaz.
 - Yaklaşım: tek pencere ekranlar arasında taşınır; geçişte maskot çok kısa kaybolabilir ve iki ekranda birden yarım görünmez. İki ekranı kaplayan tek pencere farklı ölçeklerde bozulur, ekran başına pencere bu iş için fazla karmaşıktır.
 
 ## Replikler
@@ -155,6 +157,7 @@ Samet istedi (2026-12-26, 0.5.0). Metinler ve sayılar Claude'un önerisi, elle 
 - Susturulmuşken, ekran kilitliyken ve maskot gizliyken uykudan uyanıp konuşmaz.
 - Uyanma, uyarı, susturma, tanışma balonu, oturum kartı, gizlenme ya da elle tutmayla hemen biter; süre baştan sayılır. Susturulmuşken hiçbir replik çıkmaz, dövme cümleleri de.
 - Fırlatınca hep, inince iki seferde bir konuşur; yavaş bırakınca konuşmaz. Fırlatma repliği uçuş boyunca, en az 2,5 saniye durur; iniş repliği onu bekler.
+- Rekor kırılan inişte her zaman `3.240 piksel, yeni rekor!` der; olağan iniş repliğinin yerine geçer (0.8.0).
 - Sallama tutuş başına bir kez konuşturur: 1 saniyede 4 yön değişimi, her biri en az 60 piksel. Sallama ve uzun tutma cümleleri birbirini kesmez; sallanınca konuştuysa o tutuşta uzun tutma cümlesi çıkmaz.
 - Aynı replik art arda gelmez.
 - 0.6.0: Ayarlar'da uyanma, vurma, sallama, fırlatma ve iniş için kendi replikler yazılabilir; hazır olanlara eklenir, yerlerine geçmez.
@@ -287,7 +290,7 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
 - Ayarlar'da sürüm numarası ve sürümler sayfasını tarayıcıda açan düğme vardır. Yeni sürüm denetimi "Otomatik güncelleme" bölümündedir.
 - Ses düzeyinin yanındaki **Dinle** düğmesi dört sesi sırayla bir kez çalar.
 - Onay, soru, hata ve bitişin ayrı kısa sesleri vardır (0.6.0). Çalma anları, ses düzeyi, mikrofon ve susturma kuralları aynıdır.
-- İstemden bitişe 10 dakikadan uzun süren iş başarıyla bitip uyarısı görününce maskotun çevresinde bir kez kısa konfeti çıkar. Hatada ve zili "yalnızca balon"da olan oturumda çıkmaz, tıklamayı engellemez. Maskot yerine varınca patlar; ekran kilitliyse kilit açılınca. Susturma bitince ya da zil değişince aynı bitiş için yeniden çıkmaz. Windows'ta animasyonlar kapalıysa çıkmaz.
+- İstemden bitişe 10 dakikadan uzun süren iş başarıyla bitip uyarısı görününce maskotun çevresinde bir kez kısa konfeti çıkar. Hatada ve zili "yalnızca balon"da olan oturumda çıkmaz, tıklamayı engellemez. Maskot yerine varınca patlar; ekran kilitliyse kilit açılınca. Susturma bitince ya da zil değişince aynı bitiş için yeniden çıkmaz. Windows'ta animasyonlar kapalıysa çıkmaz. Fırlatma rekorunun küçük konfetisi bundan ayrıdır, bu kutlamanın hakkını harcamaz (0.8.0).
 
 ## Sevme
 0.4.0. Sayılar elle denemede kesinleşecek.

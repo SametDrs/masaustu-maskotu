@@ -8,6 +8,7 @@ const LONG_JOB = 10 * 60;
 /** How long the pieces are on the page, in ms; a little more than their animation in style.css. */
 export const LASTS = 1500;
 const PIECES = 24;
+const FEW = 10; // for something smaller
 const COLOURS = ["#e8694a", "#e8537a", "#f2b632", "#2f8f5b", "#4a7fe8"];
 
 export class Celebration {
@@ -26,15 +27,15 @@ export class Celebration {
 /** Throws pieces from `at` and takes them away again. `size` is that of the mascot. */
 export function burst(
   at: { x: number; y: number }, size: number, host: HTMLElement = document.body,
-  later: (run: () => void, ms: number) => unknown = setTimeout,
+  later: (run: () => void, ms: number) => unknown = setTimeout, pieces = PIECES,
 ) {
   const all = host.ownerDocument.createElement("div");
   all.className = "confetti";
   all.style.left = `${at.x}px`;
   all.style.top = `${at.y}px`;
-  for (let i = 0; i < PIECES; i++) {
+  for (let i = 0; i < pieces; i++) {
     const piece = host.ownerDocument.createElement("i");
-    const angle = (i / PIECES) * 2 * Math.PI;
+    const angle = (i / pieces) * 2 * Math.PI;
     const far = size * (0.6 + 0.15 * (i % 3));
     piece.style.background = COLOURS[i % COLOURS.length];
     piece.style.setProperty("--x", `${Math.round(Math.cos(angle) * far)}px`);
@@ -44,3 +45,7 @@ export function burst(
   host.append(all);
   later(() => all.remove(), LASTS);
 }
+
+/** The same with fewer pieces. */
+export const smallBurst = (at: { x: number; y: number }, size: number, host?: HTMLElement) =>
+  burst(at, size, host, undefined, FEW);

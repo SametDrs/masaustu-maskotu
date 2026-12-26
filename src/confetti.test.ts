@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { burst, Celebration, LASTS } from "./confetti";
+import { burst, Celebration, LASTS, smallBurst } from "./confetti";
 
 const done = { mood: "done", stage: "bubble" } as const;
 const long = { finish: 3, seconds: 601 };
@@ -46,4 +46,9 @@ test("the_pieces_are_removed_afterwards", () => {
   expect(wait).toBe(LASTS);
   after();
   expect(added.length).toBe(0);
+
+  burst({ x: 100, y: 50 }, 80, host as any, () => {});
+  smallBurst({ x: 100, y: 50 }, 80, host as any);
+  expect(added[1].children.length).toBeGreaterThan(0);
+  expect(added[1].children.length).toBeLessThan(added[0].children.length);
 });

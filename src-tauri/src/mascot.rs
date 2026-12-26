@@ -174,6 +174,54 @@ fn past_doctype(mut text: &str) -> Option<&str> {
 const TOO_MANY: &str = "SVG dosyasındaki <use> öğeleri çok fazla ya da çok iç içe.";
 const DEFINES: &str = "SVG dosyası DOCTYPE içinde kendi tanımlarını (ENTITY) taşıyor. O bölümü silip yeniden dene.";
 
+const ENCODING: &str = "SVG dosyasının kodlaması desteklenmiyor. UTF-8 olarak kaydedip yeniden dene.";
+
+/// What the start of an SVG says about its encoding: a browser reads the file in that one, so markup
+/// could be hidden from this check. Only those are taken which have every ASCII byte where UTF-8 has
+/// it: `false` for UTF-8 or none at all, `true` for one with a byte for each letter. `None` for any
+/// other, and where it cannot be told what the browser makes of it.
+fn single_byte(text: &str) -> Option<bool> {
+    let space = |c: char| matches!(c, ' ' | '\t' | '\r' | '\n');
+    let text = text.trim_start_matches(|c: char| c == '\u{feff}' || c.is_whitespace());
+    // A browser looks for it in whatever begins like this, also `<?xml-stylesheet`.
+    let Some((mut rest, _)) = text.strip_prefix("<?xml").and_then(|rest| rest.split_once("?>")) else {
+        return Some(false);
+    };
+    if !rest.to_ascii_lowercase().contains("encoding") {
+        return Some(false);
+    }
+    let mut encoding = None;
+    loop {
+        let next = rest.trim_start_matches(space);
+        if next.is_empty() {
+            break;
+        }
+        // Each one stands behind a space.
+        if next.len() == rest.len() {
+            return None;
+        }
+        let (name, value) = next.split_once('=')?;
+        let value = value.trim_start_matches(space);
+        let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        let (value, after) = value[1..].split_once(quote)?;
+        // A browser may stop at a `>` even inside quotes.
+        if value.contains(['<', '>', '&']) {
+            return None;
+        }
+        match name.trim_end_matches(space) {
+            "version" | "standalone" => {}
+            "encoding" if encoding.is_none() => encoding = Some(value.to_ascii_lowercase()),
+            _ => return None,
+        }
+        rest = after;
+    }
+    match encoding?.as_str() {
+        "utf-8" => Some(false),
+        "us-ascii" | "iso-8859-1" | "windows-1252" => Some(true),
+        _ => None,
+    }
+}
+
 /// Whether an SVG is safe to show: it defines nothing of its own, and its `<use>` elements keep to
 /// `COPIES` and `NESTING`. One that leads back to itself does not. Where it cannot be told what a
 /// `<use>` copies, it counts as too much.
@@ -191,10 +239,7 @@ fn check_svg(text: &str) -> Result<(), &'static str> {
     let mut uses: Vec<(usize, Cow<str>)> = Vec::new();
     let (mut any, mut unsure) = (false, false);
     // In another encoding the same letters may be written in two ways.
-    let head = text.trim_start_matches('\u{feff}').strip_prefix("<?xml").and_then(|text| text.split_once("?>"));
-    let foreign = head.is_some_and(|(head, _)| {
-        head.contains("encoding") && !head.to_ascii_lowercase().contains("utf-8")
-    });
+    let foreign = single_byte(text).ok_or(ENCODING)?;
     let mut rest = text;
     while let Some((_, next)) = rest.split_once('<') {
         let past = |start: &str, end: &str| Some(next.strip_prefix(start)?.split_once(end)?.1);
@@ -768,6 +813,58 @@ mod tests {
         // Some encodings leave this out, so that something else is read.
         assert!(with("<?xml version=\"1.0\" encoding=\"iso-2022-jp\"?><!\u{1b}(BDOCTYPE svg [ ]>").is_err());
         assert!(svg("<g xlink:hr\u{1b}(Bef='#a'/>").is_err());
+    }
+
+    #[test]
+    fn an_svg_declares_an_encoding_that_is_read_as_checked_or_none() {
+        let with = |start: &str| check("svg", [start.as_bytes(), SVG].concat());
+        for start in [
+            "<?xml version=\"1.0\"?>",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?>",
+            "\u{feff}<?xml version='1.0' encoding='utf-8' ?>",
+            "<?xml version=\"1.0\" encoding \t=\r\n \"US-ASCII\"?>",
+            "<?xml version='1.0' encoding='iso-8859-1'?>",
+            "<?xml version=\"1.0\" encoding=\"Windows-1252\"?>",
+        ] {
+            assert_eq!(with(start).map(|_| ()), Ok(()), "{start}");
+        }
+        let named = [
+            "Shift_JIS", "GBK", "GB18030", "Big5", "UTF-16", "UTF-16LE", "UTF-7", "EUC-KR", "ISO-2022-JP",
+            "utf-8x", "x-utf-8", " utf-8", "",
+        ];
+        let named = named.map(|name| format!("<?xml version=\"1.0\" encoding=\"{name}\"?>"));
+        let odd = [
+            "<?xml version='1.0' encoding='gbk'?>",
+            "<?xml version=\"1.0\" encoding=utf-8?>",
+            "<?xml version=\"1.0\" encoding=\"utf-8'?>",
+            "<?xml version=\"1.0\" encoding=\"utf-8\" encoding=\"gbk\"?>",
+            "<?xml version=\"1.0\"encoding=\"utf-8\"?>",
+            "<?xml version=\"1.0\" ENCODING=\"gbk\"?>",
+            "<?xml version=\"encoding='utf-8'\"?>",
+            "<?xml version=\"1.0\" x=\"encoding='utf-8'\" encoding=\"gbk\"?>",
+            "<?xml version=\"1.0\" encoding=\"gbk\"><?a?>",
+            "<?xml-stylesheet encoding=\"gbk\"?>",
+            " \n<?xml version=\"1.0\" encoding=\"gbk\"?>",
+        ];
+        for start in named.iter().map(String::as_str).chain(odd) {
+            assert!(with(start).unwrap_err().contains("kodlama"), "{start}");
+        }
+        // Byte order marks of others: UTF-16, UTF-32 and GB18030. And UTF-16 without one.
+        for mark in [&[0xff, 0xfe][..], &[0xfe, 0xff], &[0, 0, 0xfe, 0xff], &[0x84, 0x31, 0x95, 0x33], b"+/v8-"] {
+            assert!(check("svg", [mark, SVG].concat()).is_err(), "{mark:?}");
+        }
+        let wide: Vec<u8> = "<svg/>".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert!(check("svg", wide).is_err());
+        // With one byte for each letter, `ü` as written here is two letters and `&#252;` is one.
+        for name in ["us-ascii", "iso-8859-1", "windows-1252"] {
+            let text = format!(
+                "<?xml version='1.0' encoding='{name}'?><svg ><path id='ü'/><g id='&#252;'><path/></g><use href='#&#252;'/></svg>"
+            );
+            assert!(check("svg", text.into_bytes()).is_err(), "{name}");
+            // Alone, such a byte is not taken at all.
+            let raw = [format!("<?xml version='1.0' encoding='{name}'?><svg >").as_bytes(), b"\xfc</svg>"].concat();
+            assert!(check("svg", raw).is_err(), "{name}");
+        }
     }
 
     #[test]

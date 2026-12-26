@@ -122,3 +122,9 @@ Samet geliştirme derlemesinde dört adımda denedi ve her adım için "4 madde 
 - Denemede bulundu: oturumun arka planında `npm run tauri dev` çalışırken hiç "bitti" denmiyordu. `aaf7292` ile düzeltildi; `background_tasks` içindeki tür adları Claude Code'un hook belgesinden (`shell`, `monitor`, `subagent`).
 - Yayından sonra: kurulu sürümde güncelleme, `/rename` adı, uyku ve uyanma soruldu, Samet "onlar da düzgün" dedi. Maddeler tek tek raporlanmadı.
 - Denenmeyenler: Discord ve OBS.
+
+## 0.8.1: güvenlik sürümü (2026-12-26)
+Olay kanalı, maskot resimleri, arayüz ve güncelleme denetimleri sıkılaştırıldı.
+
+- Otomatik testler geçti: Rust 656, arayüz 281 (30 dosya); `npm run build` temiz.
+- Denenmeyenler: uçtan uca elle deneme henüz yapılmadı.

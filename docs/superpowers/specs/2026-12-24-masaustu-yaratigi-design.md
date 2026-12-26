@@ -21,6 +21,7 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 - Oturumun penceresi (terminal ya da masaüstü uygulaması) zaten öndeyse dürtmez.
 - O pencereye dönmek "gördü" sayılır: dürtme kesilir. Maskotun duraklattığı video cevapla devam eder (bkz. "Videoya dönüş").
 - Öndeki pencere tam ekransa maskot çalışırken, boştayken ve uyarı görüldükten sonra gizlenir. Onay, soru, hata ya da bitiş uyarısı varsa görünür: alt kenardan yürüyerek girer, uyarı bitince aynı yoldan çıkar.
+- **Ben açana kadar gizle** seçiliyse uyarıda da görünmez (0.8.0), bkz. "Daha az rahatsızlık".
 - Maskota tıklamak dürtmeyi susturur ve oturumun penceresini öne getirir.
 - Uyarı 3 dakika ertelenebilir (0.8.0), bkz. "Daha az rahatsızlık".
 - Birden çok oturumda onay bekleyen öne geçer; balonda proje adı ve onay isteyen araç yazar: `sbypass: Bash onayı bekliyor (+1)`. `+1`, uyarısı görülmemiş diğer oturumların sayısıdır. Komut metni gösterilmez. Aynı projede birkaç oturum varsa ad "Oturum kartı" bölümündeki gibi ayırt edilir.
@@ -47,7 +48,7 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 - Auto modun reddettiği araç için `PostToolUse` gelmez; bitişi `PermissionDenied` ile duyulur (0.7.0, `async: true`). İletici hiçbir karar döndürmez, red nedenini ve komutu iletmez.
 - `PreToolUse` altındaki iki hook eşleyicisine bakılarak ayırt edilir. Araçlarınki `async` değilse ayarlar "Eksik ya da eski" der, **Yeniden kur** yerinde düzeltir.
 - Otomatik açılış (Samet'in kararı, 2026-12-25): Claude oturumu açılınca ya da sürdürülünce `SessionStart` command hook'u `--baslat` ile maskotu başlatır. Zaten açıksa yalnızca yeni oturumu bildirir.
-- Otomatik kapanış (Samet'in isteği, 2026-12-26): son Claude ya da agy süreci bitince uygulama yaklaşık 3 saniye sonra kapanır. Süreçlere bakılır, `SessionEnd` olayına değil: terminal kapatılınca o olay gelmeyebilir, `/clear` ise oturumu kapatmadan gönderir. Görülmemiş "bitti" uyarısı (ertelenmiş olsa da) ve açık ayarlar penceresi kapanmayı bekletir. Elle açılan uygulama hiç oturum görmediyse açık kalır. Açılışta terminallerde çalışan oturumlar da sayılır.
+- Otomatik kapanış (Samet'in isteği, 2026-12-26): son Claude ya da agy süreci bitince uygulama yaklaşık 3 saniye sonra kapanır. Süreçlere bakılır, `SessionEnd` olayına değil: terminal kapatılınca o olay gelmeyebilir, `/clear` ise oturumu kapatmadan gönderir. Görülmemiş "bitti" uyarısı (ertelenmiş olsa da) ve açık ayarlar penceresi kapanmayı bekletir. Maskot **Ben açana kadar gizle** ile gizliyken "bitti" uyarısı bekletmez (0.8.0): kimse göremeyeceği için uygulama hiç kapanmazdı. Elle açılan uygulama hiç oturum görmediyse açık kalır. Açılışta terminallerde çalışan oturumlar da sayılır.
 - `Stop` geldiğinde `background_tasks` doluysa "bitti" denmez.
 - Mevcut hook'lar korunur; `settings.json` değişmeden önce yedeklenir ve Samet'in onayı alınır.
 - Video duraklatma: Windows medya oturumu API'si.
@@ -161,6 +162,13 @@ Samet istedi (2026-12-26, 0.5.0). Metinler ve sayılar Claude'un önerisi, elle 
 Sonraki sürüm, 2. faz. Ayrıntılar Claude'un önerisi, elle denemede kesinleşecek.
 
 - Susturma: tepsi menüsünde **5 dakika sustur** ve **30 dakika sustur**. Bu sürede balon, ortaya gelme, ses ve video durdurma yoktur; süre bitince kendiliğinden açılır, istenirse menüden erken bitirilir. Bitince hâlâ görülmemiş uyarılar balondan başlar. Uygulama yeniden açılırsa susturma sürmez.
+- Gizleme (0.8.0): tepside **Ben açana kadar gizle**. Süresizdir: maskotu ve yavruları gizler, susturur. Balon, ses, video durdurma, ipucu ve replik yoktur.
+  - **Susturmayı bitir** ikisini de bitirir; görülmemiş uyarılar balondan başlar, ertelenmiş olanlar kendi süresini bekler.
+  - Gizliyken süreli susturma seçilirse maskot görünür ve o süre başlar. Süreli susturma varken gizle seçilirse süre silinir.
+  - Tepsi simgesinin ipucu `(gizli, susturuldu)` olur; süreli susturmada `(susturuldu)` kalır.
+  - Maskotun durdurduğu video devam eder. `Ctrl+Alt+Y` maskotu göstermez, susturmadaki gibi yalnızca önceki pencereye döndürür. Ayarlar tepsiden yine açılır.
+  - **Dene** gizliyken de çalışır: maskot yalnızca deneme boyunca görünür, sonra yine gizlenir. Deneme sürerken gizle seçilirse deneme biter.
+  - Uygulama yeniden açılınca sürmez. Uygulamanın kendiliğinden kapanmasını engellemez, bkz. "Teknik kararlar".
 - Oturuma özel susturma (0.6.0): oturum kartındaki zille, bkz. "Oturum kartı". Tepsideki susturma ondan bağımsızdır.
 - Erteleme (0.8.0): **3 dk sonra hatırlat** bir oturumun uyarısını 3 dakika gizler, sonra balondan başlatır. Sabır ayarı bu süreyi değiştirmez. İstendiği kadar ertelenebilir.
   - Maskot yerine döner, o oturum için durdurduğu video devam eder. Öbür oturumların uyarısı normal sürer; ertelenen uyarı `+1` sayısına girmez.
@@ -317,7 +325,7 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
 - Uygulama her açılışta GitHub'daki son sürüme bakar. Yeni sürüm varsa arka planda indirir, sakin bir anda sessizce kurar, sonra yeniden açılır. İnternet yoksa ya da bir hata olursa sessiz geçer.
 - Şunlardan biri varken kurmaz, bekler:
   - ekranda, ertelenmiş ya da gelmek üzere olan bir uyarı
-  - susturma (süresi yeniden açılışta kaybolurdu)
+  - susturma ya da **Ben açana kadar gizle** (yeniden açılışta kaybolurdu)
   - zili "hepsi"nde olmayan bir oturum (seçim yeniden açılışta kaybolurdu)
   - deneme
   - ilk tanışma balonu

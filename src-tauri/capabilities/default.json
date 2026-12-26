@@ -10,6 +10,7 @@
     "allow-clicked",
     "allow-bell",
     "allow-snooze",
+    "allow-mute",
     "allow-summarized",
     "allow-sessions",
     "allow-ready",

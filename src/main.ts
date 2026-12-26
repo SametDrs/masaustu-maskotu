@@ -30,7 +30,7 @@ import {
 } from "./surroundings";
 
 type View = { agent: "claude" | "agy"; mood: Mood; stage: Stage; text: string; question: boolean; session: string | null; alert: number; cause: number };
-type Payload = { view: View; visible: boolean; helpers?: number; quiet?: boolean; muted?: boolean; hint?: string | null; worked?: Worked | null; summary?: string | null; returns?: number; job?: Job | null };
+type Payload = { view: View; visible: boolean; helpers?: number; quiet?: boolean; muted?: boolean; hidden?: boolean; hint?: string | null; worked?: Worked | null; summary?: string | null; returns?: number; job?: Job | null };
 
 const element = (id: string) => document.getElementById(id)!;
 const creature = element("creature");

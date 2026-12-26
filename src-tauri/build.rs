@@ -7,6 +7,7 @@ fn main() {
         "clicked",
         "bell",
         "snooze",
+        "mute",
         "summarized",
         "sessions",
         "ready",

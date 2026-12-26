@@ -40,7 +40,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SM_SWAPBUTTON, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
 };
 
-const TOOLTIP: &str = "Masaüstü Maskotu";
 const TICK: Duration = Duration::from_millis(250);
 /// The longest a new alert waits to learn its screen and the microphone.
 const PICK: Duration = Duration::from_millis(280);
@@ -208,8 +207,9 @@ impl WayBack {
     }
 }
 
-pub fn visible(view: &View, fullscreen: bool) -> bool {
-    !fullscreen || view.stage != Stage::Calm
+/// `hidden`: by the user, or by a fullscreen window.
+pub fn visible(view: &View, hidden: bool) -> bool {
+    !hidden || view.stage != Stage::Calm
 }
 
 /// The demo after `age`, or `None` once it is over.
@@ -353,6 +353,8 @@ pub struct Payload {
     pub quiet: bool,
     /// The user wants to hear nothing at all, so it does not chat either.
     pub muted: bool,
+    /// That mute has no end, and hides the creature too. The demo still shows it.
+    pub hidden: bool,
     /// What the session on screen is at, while the creature works. Not an alert: only its picture
     /// follows.
     pub job: Option<Job>,
@@ -383,6 +385,28 @@ pub struct Tick {
     pub met: bool,
     /// Which tab to look for. The page can say it once it has heard the payload.
     pub look: Option<String>,
+}
+
+/// What the user asks for: a mute, which replaces the one there may be, or its end. The page sends
+/// `{ "for": minutes }`, `"hide"` or `"end"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mute {
+    For(#[serde(deserialize_with = "minutes")] Duration),
+    /// Until the user ends it, and without the creature.
+    Hide,
+    End,
+}
+
+fn minutes<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Duration, D::Error> {
+    u8::deserialize(from).map(|minutes| Duration::from_secs(u64::from(minutes) * 60))
+}
+
+/// The mute that is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Muted {
+    Until(Instant),
+    Hidden,
 }
 
 /// How a move of the overlay went.
@@ -466,8 +490,8 @@ pub struct Engine<D: Desktop> {
     asked: Option<Instant>,
     /// The last answer, if it is still of use.
     playing: Option<bool>,
-    /// Until when no alert is shown.
-    muted: Option<Instant>,
+    /// While it is on, no alert is shown.
+    muted: Option<Muted>,
     /// When the running demo started, and its alert number.
     demo: Option<(Instant, u64)>,
     demos: u64,
@@ -590,7 +614,8 @@ impl<D: Desktop> Engine<D> {
         }
     }
 
-    /// Whether the last agent has ended and nothing is left to tell. Asked again and again.
+    /// Whether the last agent has ended and nothing is left to tell. Asked again and again. While the
+    /// creature is hidden nothing is told, so the ends of dead sessions do not keep the app.
     pub fn deserted(&mut self, now: Instant) -> bool {
         let Self { desktop, agents, .. } = self;
         agents.retain(|pid, known| match desktop.life(*pid) {
@@ -598,7 +623,9 @@ impl<D: Desktop> Engine<D> {
             Life::Running(created) => known.is_none_or(|known| known == created),
             Life::Unknown => true,
         });
-        if !self.needed || !self.agents.is_empty() || !self.terminals.is_empty() || self.demo.is_some() {
+        let hidden = self.hidden();
+        let told = self.terminals.values().all(|terminal| hidden && terminal.gone);
+        if !self.needed || !self.agents.is_empty() || !told || self.demo.is_some() {
             self.deserted = None;
             return false;
         }
@@ -746,12 +773,15 @@ impl<D: Desktop> Engine<D> {
         self.state.patience = settings.patience;
     }
 
-    /// Keeps every alert to itself for `time`, from now. `None` ends that, and what is still
-    /// unseen is told anew.
-    pub fn mute(&mut self, time: Option<Duration>, now: Instant) {
-        match time {
-            Some(time) => self.muted = Some(now + time),
-            None => {
+    /// Keeps every alert to itself, from now. At the end what is still unseen is told anew.
+    pub fn mute(&mut self, mute: Mute, now: Instant) {
+        match mute {
+            Mute::For(time) => self.muted = Some(Muted::Until(now + time)),
+            Mute::Hide => {
+                self.muted = Some(Muted::Hidden);
+                self.demo = None;
+            }
+            Mute::End => {
                 if self.muted.take().is_some() {
                     self.state.restart_alerts(now);
                 }
@@ -761,6 +791,11 @@ impl<D: Desktop> Engine<D> {
 
     pub fn muted(&self) -> bool {
         self.muted.is_some()
+    }
+
+    /// Whether the user has hidden the creature.
+    pub fn hidden(&self) -> bool {
+        self.muted == Some(Muted::Hidden)
     }
 
     /// While the session is locked no stage advances, no video is paused and nothing sounds. Nor does
@@ -1276,8 +1311,8 @@ impl<D: Desktop> Engine<D> {
         // In this order: what was in front before a lock is still true.
         let front = self.desktop.foreground();
         self.follow_lock(now);
-        if self.muted.is_some_and(|until| now >= until) {
-            self.mute(None, now);
+        if matches!(self.muted, Some(Muted::Until(until)) if now >= until) {
+            self.mute(Mute::End, now);
         }
         self.drop_dead();
         self.state.settle(now);
@@ -1331,7 +1366,8 @@ impl<D: Desktop> Engine<D> {
         }
         let fullscreen = self.settled_fullscreen(now);
         let helpers = self.state.helpers(now);
-        let visible = visible(&on_screen, fullscreen);
+        let hidden = self.hidden();
+        let visible = visible(&on_screen, fullscreen || hidden);
         let quiet = self.microphone || self.locked.is_some();
         let calm = on_screen.stage == Stage::Calm;
         let clear = self.ready && visible && calm && !self.muted() && self.locked.is_none();
@@ -1344,8 +1380,9 @@ impl<D: Desktop> Engine<D> {
         let unhinted = hint.is_none();
         let summary = self.greet(alert, clear && unhinted, now);
         let returns = self.returns;
-        let payload =
-            Payload { visible, view: on_screen, helpers, quiet, muted, job, hint, worked, summary, returns };
+        let payload = Payload {
+            visible, view: on_screen, helpers, quiet, muted, hidden, job, hint, worked, summary, returns,
+        };
         let news = self.ready && self.preparing.is_none() && self.sent.as_ref() != Some(&payload);
         let payload = news.then(|| {
             self.sent = Some(payload.clone());
@@ -1498,7 +1535,7 @@ impl Grip {
 enum Message {
     Settings(Settings),
     Demo,
-    Mute(Option<Duration>),
+    Mute(Mute),
     Event(Event, Option<u32>, Option<Pane>),
     Window(String, u64, Option<isize>),
     Ready,
@@ -1639,8 +1676,8 @@ impl Link {
         leave(&self.engine)
     }
 
-    fn mute(&self, time: Option<Duration>) {
-        let _ = self.engine.send(Message::Mute(time));
+    fn mute(&self, mute: Mute) {
+        let _ = self.engine.send(Message::Mute(mute));
     }
 }
 
@@ -1676,6 +1713,12 @@ pub fn bell(session: String, link: tauri::State<'_, Link>) {
 #[tauri::command]
 pub fn snooze(session: String, cause: u64, link: tauri::State<'_, Link>) {
     let _ = link.engine.send(Message::Snooze(session, cause));
+}
+
+/// The same as the rows of the tray. The page hears `muted` and `hidden` with the next view.
+#[tauri::command]
+pub fn mute(mute: Mute, link: tauri::State<'_, Link>) {
+    link.mute(mute);
 }
 
 /// The summary was clicked, or the card is open.
@@ -1881,7 +1924,7 @@ fn run_engine(overlay: Overlay, tray: Tray, rx: Receiver<Message>, tx: Sender<Me
     let video = video_worker(WindowsPlayer::default);
     let lookups = lookup_worker(tx.clone());
     let mut due = Instant::now();
-    let mut muted = false;
+    let mut tip = tooltip(false, false);
     let mut looked = false;
     let mut leaving = false;
     // Sessions that were there first may be idle, and must not be left without the app.
@@ -1925,8 +1968,8 @@ fn run_engine(overlay: Overlay, tray: Tray, rx: Receiver<Message>, tx: Sender<Me
                 engine.demo(Instant::now());
                 due = Instant::now();
             }
-            Ok(Message::Mute(time)) => {
-                engine.mute(time, Instant::now());
+            Ok(Message::Mute(mute)) => {
+                engine.mute(mute, Instant::now());
                 due = Instant::now();
             }
             Ok(Message::Ready) => {
@@ -2024,11 +2067,13 @@ fn run_engine(overlay: Overlay, tray: Tray, rx: Receiver<Message>, tx: Sender<Me
         if tick.met {
             remember_meeting(app.clone());
         }
-        if engine.muted() != muted {
-            muted = engine.muted();
+        let muted = engine.muted();
+        let next = tooltip(muted, engine.hidden());
+        if next != tip {
+            tip = next;
             let tray = tray.clone();
             // Posted to the UI thread without waiting: that thread may be waiting for this one.
-            let _ = app.run_on_main_thread(move || tray.show_muted(muted));
+            let _ = app.run_on_main_thread(move || tray.show_muted(muted, next));
         }
         for action in std::mem::take(&mut tick.video) {
             // `MarkSeen` is already applied by the tick itself.
@@ -2193,6 +2238,14 @@ fn notify(app: &AppHandle, body: String) {
     let _ = app.notification().builder().title("Masaüstü Maskotu").body(body).show();
 }
 
+fn tooltip(muted: bool, hidden: bool) -> &'static str {
+    match (muted, hidden) {
+        (_, true) => "Masaüstü Maskotu (gizli, susturuldu)",
+        (true, false) => "Masaüstü Maskotu (susturuldu)",
+        (false, false) => "Masaüstü Maskotu",
+    }
+}
+
 /// The parts of the tray that change while muted.
 #[derive(Clone)]
 struct Tray {
@@ -2201,16 +2254,15 @@ struct Tray {
 }
 
 impl Tray {
-    fn show_muted(&self, muted: bool) {
-        let tooltip = if muted { format!("{TOOLTIP} (susturuldu)") } else { TOOLTIP.into() };
+    fn show_muted(&self, muted: bool, tooltip: &str) {
         let _ = self.unmute.set_enabled(muted);
         let _ = self.icon.set_tooltip(Some(tooltip));
     }
 }
 
-fn mute(app: &AppHandle, minutes: Option<u64>) {
+fn ask_mute(app: &AppHandle, mute: Mute) {
     if let Some(link) = app.try_state::<Link>() {
-        link.mute(minutes.map(|minutes| Duration::from_secs(minutes * 60)));
+        link.mute(mute);
     }
 }
 
@@ -2218,19 +2270,21 @@ fn tray(app: &tauri::App) -> Result<Tray, Box<dyn std::error::Error>> {
     let settings = MenuItem::with_id(app, "settings", "Ayarlar", true, None::<&str>)?;
     let mute5 = MenuItem::with_id(app, "mute5", "5 dakika sustur", true, None::<&str>)?;
     let mute30 = MenuItem::with_id(app, "mute30", "30 dakika sustur", true, None::<&str>)?;
+    let hide = MenuItem::with_id(app, "hide", "Ben açana kadar gizle", true, None::<&str>)?;
     let unmute = MenuItem::with_id(app, "unmute", "Susturmayı bitir", false, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Çık", true, None::<&str>)?;
     let icon = app.default_window_icon().ok_or("app icon is missing")?;
-    let menu = Menu::with_items(app, &[&settings, &mute5, &mute30, &unmute, &quit])?;
+    let menu = Menu::with_items(app, &[&settings, &mute5, &mute30, &hide, &unmute, &quit])?;
     let icon = TrayIconBuilder::new()
         .icon(icon.clone())
-        .tooltip(TOOLTIP)
+        .tooltip(tooltip(false, false))
         .menu(&menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "settings" => panel::open(app.clone()),
-            "mute5" => mute(app, Some(5)),
-            "mute30" => mute(app, Some(30)),
-            "unmute" => mute(app, None),
+            "mute5" => ask_mute(app, Mute::For(Duration::from_secs(5 * 60))),
+            "mute30" => ask_mute(app, Mute::For(Duration::from_secs(30 * 60))),
+            "hide" => ask_mute(app, Mute::Hide),
+            "unmute" => ask_mute(app, Mute::End),
             "quit" => app.exit(0),
             _ => {}
         })
@@ -2691,7 +2745,7 @@ mod tests {
         assert_eq!(e.tick(late).video, [Action::ResumeVideo]);
         assert!(e.idle());
 
-        e.mute(Some(5 * MINUTE), late);
+        e.mute(Mute::For(5 * MINUTE), late);
         assert!(!e.idle());
         e.tick(late + 5 * MINUTE);
         assert!(e.idle());
@@ -2835,7 +2889,7 @@ mod tests {
         assert!(!hint(&mut e, 750));
         fake.away.set(false);
         assert!(hint(&mut e, 1000));
-        e.mute(Some(ms(1000)), t + ms(1000));
+        e.mute(Mute::For(ms(1000)), t + ms(1000));
         assert!(!hint(&mut e, 1250));
         assert!(hint(&mut e, 2250));
         e.demo(t + ms(2250));
@@ -2905,7 +2959,7 @@ mod tests {
         e.event(event("a", waiting()), Some(1), t + ms(3000));
         let payload = e.tick(t + ms(3000)).payload.unwrap();
         assert_eq!((payload.view.mood, payload.job), (Mood::Wait, None));
-        e.mute(Some(ms(60_000)), t + ms(3000));
+        e.mute(Mute::For(ms(60_000)), t + ms(3000));
         let payload = e.tick(t + ms(3250)).payload.unwrap();
         assert_eq!((payload.view.session.as_deref(), payload.view.mood, payload.job), (Some("b"), Mood::Work, Some(Job::Web)));
     }
@@ -2933,7 +2987,7 @@ mod tests {
         assert_eq!(serde_json::to_value(&payload).unwrap()["helpers"], 1);
         assert!(e.tick(t).payload.is_none());
         // Muted, and during the demo, the real count shows.
-        e.mute(Some(ms(60_000)), t);
+        e.mute(Mute::For(ms(60_000)), t);
         e.event(event("a", started("2")), None, t);
         assert_eq!(e.tick(t).payload.unwrap().helpers, 2);
         e.demo(t);
@@ -3248,9 +3302,9 @@ mod tests {
         assert_eq!(e.tick(t).look, None);
         e.clicked("b", t);
         e.look(goal("b", 2), t);
-        e.mute(Some(ms(1000)), t);
+        e.mute(Mute::For(ms(1000)), t);
         assert_eq!(e.tick(t).look, None);
-        e.mute(None, t);
+        e.mute(Mute::End, t);
         e.lock(true, t);
         assert_eq!(e.tick(t).look, None);
         e.lock(false, t);
@@ -3554,7 +3608,7 @@ mod tests {
         e.ready();
         let late = t + Duration::from_secs(60);
         assert_eq!(e.tick(late).video, [Action::PauseVideo]);
-        e.mute(Some(5 * MINUTE), late);
+        e.mute(Mute::For(5 * MINUTE), late);
         assert!(e.muted());
         let tick = e.tick(late);
         assert_eq!(tick.video, [Action::ResumeVideo]);
@@ -3574,16 +3628,150 @@ mod tests {
         let first = e.tick(t).payload.unwrap();
         assert!(!first.muted);
         // Nothing else changes, and it is told in the same tick.
-        e.mute(Some(ms(1000)), t);
+        e.mute(Mute::For(ms(1000)), t);
         let muted = e.tick(t).payload.unwrap();
         assert_eq!(muted, Payload { muted: true, ..first.clone() });
         assert_eq!(serde_json::to_value(&muted).unwrap()["muted"], true);
         assert!(e.tick(t + ms(999)).payload.is_none());
         assert_eq!(e.tick(t + ms(1000)).payload, Some(first.clone())); // it ran out
-        e.mute(Some(ms(1000)), t + ms(1000));
+        e.mute(Mute::For(ms(1000)), t + ms(1000));
         assert!(e.tick(t + ms(1000)).payload.unwrap().muted);
-        e.mute(None, t + ms(1100));
+        e.mute(Mute::End, t + ms(1100));
         assert_eq!(e.tick(t + ms(1100)).payload, Some(first)); // it was ended
+    }
+
+    #[test]
+    fn hiding_silences_and_hides_until_it_is_ended() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[("a", 1, 10)], t);
+        e.ready();
+        let late = t + MINUTE;
+        assert_eq!(e.tick(late).video, [Action::PauseVideo]);
+        e.mute(Mute::Hide, late);
+        let tick = e.tick(late);
+        assert_eq!(tick.video, [Action::ResumeVideo]);
+        assert!(!tick.raise && calm(&tick) && !e.idle());
+        let payload = tick.payload.unwrap();
+        assert!(payload.muted && payload.hidden && !payload.visible);
+        e.event(event("b", Kind::Failed), None, late);
+        for minute in 1..600 {
+            let tick = e.tick(late + minute * MINUTE);
+            assert!(tick.video.is_empty() && !tick.raise && calm(&tick), "{minute}");
+            assert!(tick.payload.is_none_or(|p| !p.visible && p.hint.is_none() && p.summary.is_none()));
+        }
+        let end = late + 600 * MINUTE;
+        e.mute(Mute::End, end);
+        let tick = e.tick(end);
+        let payload = tick.payload.unwrap();
+        assert!(tick.raise && payload.visible && !payload.muted && !payload.hidden);
+        assert_eq!(payload.view.stage, Stage::Bubble);
+    }
+
+    #[test]
+    fn hiding_and_a_timed_mute_replace_each_other() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[("a", 1, 10)], t);
+        e.ready();
+        let seen = |e: &mut Engine<Fake>, now| {
+            let payload = e.tick(now).payload.unwrap();
+            (payload.muted, payload.hidden, payload.visible)
+        };
+        e.mute(Mute::For(5 * MINUTE), t);
+        assert_eq!(seen(&mut e, t), (true, false, true));
+        e.mute(Mute::Hide, t);
+        assert_eq!(seen(&mut e, t), (true, true, false));
+        assert!(e.tick(t + 6 * MINUTE).payload.is_none(), "the time is gone");
+        e.mute(Mute::For(5 * MINUTE), t + 6 * MINUTE);
+        assert_eq!(seen(&mut e, t + 6 * MINUTE), (true, false, true));
+        assert_eq!(seen(&mut e, t + 11 * MINUTE), (false, false, true));
+        assert_eq!(e.view.stage, Stage::Bubble);
+    }
+
+    #[test]
+    fn the_demo_shows_a_hidden_creature_only_while_it_runs() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[("a", 1, 10)], t);
+        e.ready();
+        e.mute(Mute::Hide, t);
+        e.tick(t);
+        e.demo(t);
+        assert!(e.tick(t).payload.unwrap().visible);
+        assert!(!e.tick(t + ms(DEMO_END)).payload.unwrap().visible);
+        // Hiding ends one that runs.
+        e.demo(t + MINUTE);
+        e.tick(t + MINUTE);
+        e.mute(Mute::Hide, t + MINUTE);
+        let tick = e.tick(t + MINUTE);
+        assert!(calm(&tick) && !tick.payload.unwrap().visible);
+    }
+
+    #[test]
+    fn the_shortcut_does_not_show_a_hidden_creature() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[("a", 1, 10)], t);
+        e.ready();
+        e.tick(t);
+        e.mute(Mute::Hide, t);
+        assert_eq!(e.shortcut(t), None); // before the next tick
+        assert!(!e.tick(t).payload.unwrap().visible);
+        assert_eq!(e.shortcut(t), None);
+        assert!(e.tick(t).payload.is_none() && e.hidden());
+        e.mute(Mute::End, t);
+        e.tick(t);
+        assert_eq!(e.view.stage, Stage::Bubble, "nothing was seen");
+    }
+
+    #[test]
+    fn an_end_nobody_can_see_keeps_the_app_only_during_a_timed_mute() {
+        let t = Instant::now();
+        for (mute, stays) in [(Mute::For(30 * MINUTE), true), (Mute::Hide, false)] {
+            let (mut e, fake) = engine(&[("a", 1, 10)], t);
+            e.event(event("a", DONE), Some(1), t);
+            e.mute(mute, t);
+            e.tick(t);
+            assert!(!e.deserted(t) && !e.deserted(t + DESERTED), "it still runs");
+            let end = t + MINUTE;
+            fake.lives.borrow_mut().insert(1, Life::Gone);
+            e.tick(end);
+            assert!(!e.deserted(end));
+            assert_eq!(e.deserted(end + DESERTED), !stays);
+            // Shown again in time, the end is told first.
+            e.mute(Mute::End, end + DESERTED);
+            e.tick(end + DESERTED);
+            assert!(!e.deserted(end + DESERTED) && e.view.stage == Stage::Bubble);
+        }
+    }
+
+    #[test]
+    fn a_snoozed_alert_keeps_its_time_after_hiding() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[("a", 1, 10)], t);
+        e.ready();
+        e.tick(t);
+        snooze(&mut e, t);
+        e.mute(Mute::Hide, t);
+        e.tick(t);
+        e.mute(Mute::End, t + MINUTE);
+        e.tick(t + 3 * MINUTE - ms(1));
+        assert_eq!(e.view.stage, Stage::Calm);
+        e.tick(t + 3 * MINUTE);
+        assert_eq!(e.view.stage, Stage::Bubble);
+    }
+
+    #[test]
+    fn the_page_can_ask_for_every_mute() {
+        let ask = |json| serde_json::from_str::<Mute>(json).ok();
+        assert_eq!(ask(r#"{"for":5}"#), Some(Mute::For(5 * MINUTE)));
+        assert_eq!(ask(r#""hide""#), Some(Mute::Hide));
+        assert_eq!(ask(r#""end""#), Some(Mute::End));
+        assert_eq!(ask(r#"{"for":99999999999}"#), None);
+    }
+
+    #[test]
+    fn the_tooltip_tells_the_mutes_apart() {
+        assert_eq!(tooltip(false, false), "Masaüstü Maskotu");
+        assert_eq!(tooltip(true, false), "Masaüstü Maskotu (susturuldu)");
+        assert_eq!(tooltip(true, true), "Masaüstü Maskotu (gizli, susturuldu)");
     }
 
     #[test]
@@ -3592,7 +3780,7 @@ mod tests {
         let (mut e, _) = engine(&[("a", 1, 10)], t);
         e.ready();
         let before = e.tick(t).payload.unwrap().view.alert;
-        e.mute(Some(5 * MINUTE), t);
+        e.mute(Mute::For(5 * MINUTE), t);
         e.tick(t);
         let end = t + 5 * MINUTE;
         let tick = e.tick(end);
@@ -3608,16 +3796,16 @@ mod tests {
     fn mute_restarts_from_now_and_can_be_ended() {
         let t = Instant::now();
         let (mut e, _) = engine(&[("a", 1, 10)], t);
-        e.mute(Some(5 * MINUTE), t);
-        e.mute(Some(5 * MINUTE), t + 4 * MINUTE);
+        e.mute(Mute::For(5 * MINUTE), t);
+        e.mute(Mute::For(5 * MINUTE), t + 4 * MINUTE);
         e.tick(t + 6 * MINUTE);
         assert!(e.muted());
-        e.mute(None, t + 7 * MINUTE);
+        e.mute(Mute::End, t + 7 * MINUTE);
         e.tick(t + 7 * MINUTE);
         assert!(!e.muted());
         assert_eq!(e.view.stage, Stage::Bubble);
         // Ending a mute that is not there changes nothing.
-        e.mute(None, t + 8 * MINUTE);
+        e.mute(Mute::End, t + 8 * MINUTE);
         e.tick(t + 8 * MINUTE);
         assert_eq!(e.view.stage, Stage::Sulk);
     }
@@ -3626,11 +3814,11 @@ mod tests {
     fn looking_at_the_window_while_muted_counts_as_seen() {
         let t = Instant::now();
         let (mut e, fake) = engine(&[("a", 1, 10)], t);
-        e.mute(Some(30 * MINUTE), t);
+        e.mute(Mute::For(30 * MINUTE), t);
         fake.front.set(10);
         e.tick(t);
         fake.front.set(0);
-        e.mute(None, t + MINUTE);
+        e.mute(Mute::End, t + MINUTE);
         e.tick(t + MINUTE);
         assert_eq!(e.view.stage, Stage::Calm);
     }
@@ -3640,11 +3828,11 @@ mod tests {
         let t = Instant::now();
         let (mut e, _) = engine(&[("a", 1, 10)], t);
         e.event(event("b", waiting()), None, t);
-        e.mute(Some(5 * MINUTE), t);
+        e.mute(Mute::For(5 * MINUTE), t);
         e.tick(t);
         assert_eq!(e.clicked("b", t), None);
         assert_eq!(e.clicked("a", t), Some(10));
-        e.mute(None, t + MINUTE);
+        e.mute(Mute::End, t + MINUTE);
         e.tick(t + MINUTE);
         assert_eq!((e.view.session.as_deref(), e.view.stage), (Some("b"), Stage::Bubble));
         assert!(!e.view.text.contains("(+"));
@@ -3655,7 +3843,7 @@ mod tests {
         let t = Instant::now();
         let (mut e, _) = engine(&[("a", 1, 10)], t);
         e.ready();
-        e.mute(Some(5 * MINUTE), t);
+        e.mute(Mute::For(5 * MINUTE), t);
         e.tick(t);
         e.demo(t);
         let tick = e.tick(t + ms(2000));
@@ -4750,7 +4938,7 @@ mod tests {
         let t = Instant::now();
         let (mut e, _) = engine(&[("a", 1, 10)], t);
         e.ready();
-        e.mute(Some(ms(1000)), t);
+        e.mute(Mute::For(ms(1000)), t);
         e.tick(t);
         assert_eq!(e.shortcut(t), None);
         e.tick(t + ms(1000));
@@ -4825,7 +5013,7 @@ mod tests {
     fn a_lock_does_not_shift_the_mute() {
         let t = Instant::now();
         let (mut e, _) = engine(&[("a", 1, 10)], t);
-        e.mute(Some(ms(60_000)), t);
+        e.mute(Mute::For(ms(60_000)), t);
         e.lock(true, t + ms(1000));
         e.tick(t + ms(1000));
         assert!(e.muted());
@@ -4993,14 +5181,14 @@ mod tests {
         let t = Instant::now();
         let (mut e, fake) = busy(t);
         assert_eq!(stages(&mut e, t, &[0, 20]), [Stage::Bubble; 2]);
-        e.mute(Some(5 * MINUTE), t + ms(20_000));
+        e.mute(Mute::For(5 * MINUTE), t + ms(20_000));
         assert_eq!(stages(&mut e, t, &[20, 200]), [Stage::Calm; 2]);
         let asked = fake.plays_reads.get();
         assert_eq!(stages(&mut e, t, &[320, 330]), [Stage::Bubble, Stage::Center]);
         assert_eq!(fake.plays_reads.get(), asked);
 
         let (mut e, fake) = busy(t);
-        e.mute(Some(5 * MINUTE), t);
+        e.mute(Mute::For(5 * MINUTE), t);
         assert_eq!(stages(&mut e, t, &[0, 299]), [Stage::Calm; 2]);
         assert_eq!(fake.plays_reads.get(), 0);
         assert_eq!(stages(&mut e, t, &[300, 419, 420, 430]), [Stage::Bubble, Stage::Bubble, Stage::Bubble, Stage::Center]);
@@ -5251,7 +5439,7 @@ mod tests {
         e.tick(t);
         assert!(e.preparing.is_some());
         assert_eq!(e.shortcut(t), None);
-        e.mute(Some(MINUTE), t);
+        e.mute(Mute::For(MINUTE), t);
         assert_eq!(e.shortcut(t), None); // still on its way
         e.tick(t);
         assert_eq!(e.shortcut(t), Some(FILM));
@@ -5362,7 +5550,7 @@ mod tests {
         assert_eq!(video(&mut e, t, 3), []);
 
         let (mut e, _) = seen();
-        e.mute(Some(MINUTE), t);
+        e.mute(Mute::For(MINUTE), t);
         assert_eq!(video(&mut e, t, 2), [Action::ResumeVideo]);
         assert_eq!(video(&mut e, t, 100), []);
 
@@ -5761,12 +5949,12 @@ mod tests {
     fn a_mute_and_a_bell_do_not_undo_each_other() {
         let t = Instant::now();
         let (mut e, _) = engine(&[("a", 1, 10)], t);
-        e.mute(Some(5 * MINUTE), t);
+        e.mute(Mute::For(5 * MINUTE), t);
         bell(&mut e, "a", 3, t);
         e.tick(t);
         assert!(e.muted() && e.view.stage == Stage::Calm);
         bell(&mut e, "a", SILENT, t);
-        e.mute(None, t);
+        e.mute(Mute::End, t);
         e.tick(t);
         assert_eq!(e.view.stage, Stage::Calm);
     }
@@ -5836,9 +6024,9 @@ mod tests {
         let worked = at(&mut e, &fake, t, 800, 800).worked;
         assert_eq!(worked.map(|w| w.seconds), Some(700));
         // Another alert, and the same finish: after a mute, and after a round of the bell.
-        e.mute(Some(MINUTE), t + ms(801_000));
+        e.mute(Mute::For(MINUTE), t + ms(801_000));
         assert_eq!(at(&mut e, &fake, t, 801, 801).view.stage, Stage::Calm);
-        e.mute(None, t + ms(802_000));
+        e.mute(Mute::End, t + ms(802_000));
         assert_eq!(at(&mut e, &fake, t, 802, 802).worked, worked);
         bell(&mut e, "a", 3, t + ms(803_000));
         assert_eq!(at(&mut e, &fake, t, 803, 803).worked, worked);
@@ -6045,21 +6233,21 @@ mod tests {
         let (mut e, fake) = at_work(t);
         told(&mut e, "a", DONE, t + ms(60_000));
         told(&mut e, "b", DONE, t + ms(60_000));
-        e.mute(Some(30 * MINUTE), t + ms(60_000));
+        e.mute(Mute::For(30 * MINUTE), t + ms(60_000));
         at(&mut e, &fake, t, 399, 0);
         let now = at(&mut e, &fake, t, 400, 400);
         assert_eq!((now.summary, now.returns, now.view.stage), (None, 0, Stage::Calm));
         // The alerts come back by themselves after it.
-        e.mute(None, t + ms(500_000));
+        e.mute(Mute::End, t + ms(500_000));
         assert_eq!(at(&mut e, &fake, t, 500, 500).summary, None);
         // One that starts now ends it.
         at(&mut e, &fake, t, 899, 500);
         assert!(at(&mut e, &fake, t, 900, 900).summary.is_some());
-        e.mute(Some(MINUTE), t + ms(901_000));
+        e.mute(Mute::For(MINUTE), t + ms(901_000));
         assert_eq!(at(&mut e, &fake, t, 901, 901).summary, None);
         // Nor is there a greeting.
         let (mut e, fake) = at_work(t);
-        e.mute(Some(30 * MINUTE), t);
+        e.mute(Mute::For(30 * MINUTE), t);
         at(&mut e, &fake, t, 399, 0);
         assert_eq!(at(&mut e, &fake, t, 400, 400).returns, 0);
     }
@@ -6348,7 +6536,7 @@ mod tests {
             e.ready();
             e.tick(t);
             snooze(&mut e, t);
-            e.mute(Some(mute * MINUTE), t);
+            e.mute(Mute::For(mute * MINUTE), t);
             for second in 0..shown * 60 {
                 let tick = e.tick(t + Duration::from_secs(second.into()));
                 assert!(!tick.raise && calm(&tick), "{mute} {second}");

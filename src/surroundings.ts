@@ -6,7 +6,7 @@ import { clampSpot, type Pose, type Screen, type Spot } from "./motion";
 type Area = { position: { x: number; y: number }; size: { width: number; height: number } };
 /** In physical pixels of the desktop. The app knows it by its `name`. */
 export type Monitor = Area & { name?: string | null; scaleFactor: number; workArea: Area };
-type Payload = { view: object; visible: boolean; helpers?: number; quiet?: boolean; muted?: boolean; hint?: string | null; summary?: string | null; returns?: number; worked?: object | null; job?: string | null };
+type Payload = { view: object; visible: boolean; helpers?: number; quiet?: boolean; muted?: boolean; hidden?: boolean; hint?: string | null; summary?: string | null; returns?: number; worked?: object | null; job?: string | null };
 
 /** Whether both cover the same part of the desktop, whatever their taskbar and scale. */
 export const sameMonitor = (a: Area, b: Area) =>
@@ -132,7 +132,7 @@ export const loudness = (sound: boolean, volume: number, quiet = false) =>
 export const onlyAside = (before: Payload, after: Payload) =>
   before.visible === after.visible && JSON.stringify(before.view) === JSON.stringify(after.view) &&
   ((before.helpers ?? 0) !== (after.helpers ?? 0) || !!before.quiet !== !!after.quiet ||
-    !!before.muted !== !!after.muted || (before.hint ?? null) !== (after.hint ?? null) ||
+    !!before.muted !== !!after.muted || !!before.hidden !== !!after.hidden || (before.hint ?? null) !== (after.hint ?? null) ||
     (before.summary ?? null) !== (after.summary ?? null) || (before.returns ?? 0) !== (after.returns ?? 0) ||
     (before.job ?? null) !== (after.job ?? null) ||
     JSON.stringify(before.worked ?? null) !== JSON.stringify(after.worked ?? null));

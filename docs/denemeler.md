@@ -120,4 +120,5 @@ Samet geliştirme derlemesinde dört adımda denedi ve her adım için "4 madde 
 - 3. adımda sorulanlar: arka planda komut sürerken "bitti", **Ayarlar**'ın parlamadan açılması, ekran görüntüsünde gizlenme, fırlatma rekoru.
 - 4. adımda sorulanlar: sürüklerken sağ tuş, varsa ikinci monitörde menü, varsa agy oturumu, **Çık**. İkinci monitör ve agy'nin gerçekten denenip denenmediği ayrıca söylenmedi.
 - Denemede bulundu: oturumun arka planında `npm run tauri dev` çalışırken hiç "bitti" denmiyordu. `aaf7292` ile düzeltildi; `background_tasks` içindeki tür adları Claude Code'un hook belgesinden (`shell`, `monitor`, `subagent`).
-- Denenmeyenler: kurulu sürümde `/rename` adı, gerçek uyku ve uyanma, 0.7.0'dan otomatik güncelleme, Discord ve OBS.
+- Yayından sonra: kurulu sürümde güncelleme, `/rename` adı, uyku ve uyanma soruldu, Samet "onlar da düzgün" dedi. Maddeler tek tek raporlanmadı.
+- Denenmeyenler: Discord ve OBS.

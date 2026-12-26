@@ -7,7 +7,7 @@ use crate::hotkey::Hotkey;
 use crate::install::{self, Health, Hooks};
 use crate::mascot::{self, Added, Draft, Picture};
 use crate::server::Heard;
-use crate::settings::{screen_name, Home, Patience, Range, Settings, Store, HELPER_LIMITS};
+use crate::settings::{screen_name, Home, Lines, Patience, Range, Settings, Store, HELPER_LIMITS};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -74,6 +74,7 @@ pub struct Change {
     shortcut: Option<bool>,
     linger: Option<bool>,
     update: Option<bool>,
+    lines: Option<Lines>,
     /// The inner `None` turns the range off.
     #[serde(default, deserialize_with = "given")]
     range: Option<Option<Range>>,
@@ -113,7 +114,7 @@ fn build(app: &AppHandle) -> tauri::Result<()> {
     // The page's own background, so opening does not flash.
     let background = if dark { Color(0x1f, 0x1d, 0x24, 255) } else { Color(0xf6, 0xf1, 0xe8, 255) };
     let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("ayarlar.html".into()))
-        .title("Yaratık ayarları")
+        .title("Maskot ayarları")
         .inner_size(460.0, 560.0)
         .min_inner_size(380.0, 360.0)
         .maximizable(false)
@@ -237,6 +238,9 @@ pub fn change_settings(app: AppHandle, to: Change) -> Result<(), String> {
         settings.shortcut = to.shortcut.unwrap_or(settings.shortcut);
         settings.linger = to.linger.unwrap_or(settings.linger);
         settings.update = to.update.unwrap_or(settings.update);
+        if let Some(lines) = to.lines {
+            settings.lines = lines.cleaned();
+        }
         settings.range = to.range.unwrap_or(settings.range);
         settings.mascot = to.mascot.or(settings.mascot.take());
         settings.sound = to.sound.unwrap_or(settings.sound);

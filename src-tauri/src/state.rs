@@ -670,6 +670,14 @@ impl State {
         rows.into_iter().map(|(_, row)| row).collect()
     }
 
+    /// Seconds the finished turn of that session took, if it is done and we saw it start.
+    pub fn worked(&self, session: &str) -> Option<u64> {
+        match self.sessions.get(session)?.phase {
+            Phase::Done { took } => took.map(|took| took.as_secs()),
+            _ => None,
+        }
+    }
+
     pub fn view(&self, now: Instant) -> View {
         self.view_holding(now, |_, _| false)
     }
@@ -776,6 +784,23 @@ mod tests {
     use crate::event::{parse_claude, Agent, Event, Kind};
     use serde_json::{json, Value};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn worked_is_the_time_from_the_prompt_to_the_stop() {
+        let t = Instant::now();
+        let mut s = State::new();
+        let after = |secs| t + Duration::from_secs(secs);
+        s.apply(event("a", Kind::TurnStarted), t);
+        assert_eq!(s.worked("a"), None);
+        s.apply(event("a", Kind::Done { background: false }), after(700));
+        assert_eq!(s.worked("a"), Some(700));
+        // A repeated end changes nothing.
+        s.apply(event("a", Kind::Done { background: false }), after(900));
+        assert_eq!(s.worked("a"), Some(700));
+        s.apply(event("a", Kind::Failed), after(901));
+        assert_eq!(s.worked("a"), None);
+        assert_eq!(s.worked("b"), None);
+    }
 
     fn event(session: &str, kind: Kind) -> Event {
         Event { agent: Agent::Claude, session: session.into(), project: "sbypass".into(), kind }

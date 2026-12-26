@@ -1,3 +1,4 @@
+import type { Occasion } from "./lines";
 import type { Mascot } from "./mascot";
 import type { Home, Range } from "./motion";
 
@@ -22,6 +23,8 @@ export type Settings = {
   linger: boolean;
   /** Whether new versions are looked for and installed. */
   update: boolean;
+  /** The user's own phrases, said besides the built-in ones. */
+  lines: Record<Occasion, string[]>;
 };
 
 export const DEFAULTS: Settings = {
@@ -37,6 +40,7 @@ export const DEFAULTS: Settings = {
   shortcut: true,
   linger: true,
   update: true,
+  lines: { wake: [], hit: [], shake: [], throw: [], land: [] },
 };
 
 /** The range with its ends at least 10 points apart: the one just `moved` gives way. */

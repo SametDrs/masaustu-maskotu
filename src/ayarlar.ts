@@ -4,6 +4,7 @@ import { HOOKS, HookLink } from "./hook-link";
 import { sample } from "./knock";
 import { lastEvent } from "./last-event";
 import { latest } from "./latest";
+import { clean, type Occasion } from "./lines";
 import { mascotUrl, type Mascot } from "./mascot";
 import { apart, type Patience, type Settings } from "./settings";
 import { loudness } from "./surroundings";
@@ -310,6 +311,41 @@ function drawAgy(errors: { hooks: string; approvals: string }) {
   void showLast();
 }
 
+/* Replikler */
+
+const areas = [...document.querySelectorAll<HTMLTextAreaElement>("[data-occasion]")];
+const occasion = (area: HTMLTextAreaElement) => area.dataset.occasion as Occasion;
+/** After the last key, in milliseconds. */
+const TYPED = 400;
+let typing: number | undefined;
+
+/** What is not kept stays in the field, and is said. */
+function sayCut(area: HTMLTextAreaElement) {
+  const { shortened, dropped } = clean(area.value);
+  element(`${area.id}-cut`).textContent = [
+    shortened ? `80 karakteri geçen ${shortened} satır kısaltılarak kaydedildi.` : "",
+    dropped ? `En çok 20 replik: sondaki ${dropped} satır kaydedilmedi.` : "",
+  ].filter(Boolean).join(" ");
+}
+
+function showLines(saved: Settings["lines"]) {
+  for (const area of areas) {
+    const lines = saved[occasion(area)];
+    // Not under the user's hands, nor over what already says the same.
+    if (area !== document.activeElement && clean(area.value).lines.join("\n") !== lines.join("\n")) {
+      area.value = lines.join("\n");
+    }
+    sayCut(area);
+  }
+}
+
+function saveLines() {
+  clearTimeout(typing);
+  typing = undefined;
+  const lines = Object.fromEntries(areas.map((area) => [occasion(area), clean(area.value).lines]));
+  void attempt(() => api.change({ lines: lines as Settings["lines"] })).then(refresh);
+}
+
 /* Ayarlar */
 
 const sliderRange = () => ({ start: Number(ends.start.value), end: Number(ends.end.value) });
@@ -342,6 +378,8 @@ function render() {
   range.checked = settings.range !== null;
   element("sliders").hidden = !range.checked;
   showRange(settings.range ?? { start: 0, end: 100 });
+  // Not while something typed still waits to be saved.
+  if (typing === undefined) showLines(settings.lines);
   element("version").textContent = `Sürüm ${panel.version}`;
 }
 
@@ -371,6 +409,15 @@ function connect() {
   for (const moved of ["start", "end"] as const) {
     ends[moved].addEventListener("input", () => showRange(apart(sliderRange(), moved)));
     change(ends[moved], () => ({ range: sliderRange() }));
+  }
+  for (const area of areas) {
+    // Also while typing: closing the window need not leave the field first.
+    area.addEventListener("input", () => {
+      sayCut(area);
+      clearTimeout(typing);
+      typing = window.setTimeout(saveLines, TYPED);
+    });
+    area.addEventListener("change", saveLines);
   }
   reset.addEventListener("click", () => void attempt(api.resetHome));
   element("demo").addEventListener("click", () => void attempt(api.demo));

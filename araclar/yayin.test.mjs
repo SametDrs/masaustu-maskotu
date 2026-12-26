@@ -73,7 +73,7 @@ test("the_manifest_names_the_package_of_its_own_release", () => {
     },
   });
   expect(readFileSync(join(folder, "masaustu-yaratigi-setup.exe"))).toEqual(SETUP);
-  expect(run().manifest.notes).toBe("Masaüstü Yaratığı 1.2.3");
+  expect(run().manifest.notes).toBe("Masaüstü Maskotu 1.2.3");
 });
 
 test("it_knows_itself_however_its_path_is_written", () => {

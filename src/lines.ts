@@ -38,19 +38,50 @@ export const LINES: Record<Occasion, string[]> = {
   ],
 };
 
+/** Said on waking besides the others, at night (00:00-04:59) and in the morning (06:00-09:59). */
+export const TIMED = {
+  night: [
+    "Bu saatte hâlâ ayakta mıyız?",
+    "Gece oldu, yastık seni çağırıyor",
+    "Bu commit sabahı bekleyebilir",
+  ],
+  morning: [
+    "Günaydın! Kahve hazır mı?",
+    "Erkencisin, ben daha ayılamadım",
+    "Güne bir esnemeyle başlayalım",
+  ],
+};
+
+const timed = (hour: number) => (hour >= 0 && hour < 5 ? TIMED.night : hour >= 6 && hour < 10 ? TIMED.morning : []);
+
+const MOST_LINES = 20; // of the user's own for one occasion, as in settings.rs
+const LONGEST_LINE = 80; // characters of each
+
+/** The phrases in what the user typed, one to a line, and how many had to be cut. */
+export function clean(text: string) {
+  const all = text.split("\n").map((line) => line.replace(/\p{Cc}/gu, " ").trim()).filter(Boolean);
+  let shortened = 0;
+  const lines = all.slice(0, MOST_LINES).map((line) => {
+    const characters = [...line];
+    if (characters.length <= LONGEST_LINE) return line;
+    shortened++;
+    return characters.slice(0, LONGEST_LINE).join("").trimEnd();
+  });
+  return { lines, shortened, dropped: all.length - lines.length };
+}
+
 export class Speaker {
-  private last: Partial<Record<Occasion, number>> = {};
+  private last: Partial<Record<Occasion, string>> = {};
 
   constructor(private random = Math.random) {}
 
   /** Never the same one twice in a row on the same occasion. */
-  line(occasion: Occasion): string {
-    const lines = LINES[occasion];
-    const last = this.last[occasion];
-    let next = Math.floor(this.random() * (lines.length - (last === undefined ? 0 : 1)));
-    if (last !== undefined && next >= last) next++;
-    this.last[occasion] = next;
-    return lines[next];
+  line(occasion: Occasion, own: string[] = [], hour?: number): string {
+    const extra = occasion === "wake" && hour !== undefined ? timed(hour) : [];
+    const all = new Set([...LINES[occasion], ...extra, ...own]);
+    all.delete(this.last[occasion] ?? "");
+    const lines = [...all];
+    return (this.last[occasion] = lines[Math.floor(this.random() * lines.length)]);
   }
 }
 

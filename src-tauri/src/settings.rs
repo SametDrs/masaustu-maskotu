@@ -62,6 +62,63 @@ impl Range {
     }
 }
 
+/// The most phrases of the user for one occasion, and the most characters of each. As in lines.ts.
+const MOST_LINES: usize = 20;
+const LONGEST_LINE: usize = 80;
+
+/// The user's own phrases, said besides the built-in ones.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Lines {
+    pub wake: Vec<String>,
+    pub hit: Vec<String>,
+    pub shake: Vec<String>,
+    pub throw: Vec<String>,
+    pub land: Vec<String>,
+}
+
+impl Lines {
+    /// Trimmed, without the blank ones, and within the limits.
+    pub fn cleaned(self) -> Self {
+        fn clean(lines: Vec<String>) -> Vec<String> {
+            lines
+                .iter()
+                .map(|line| {
+                    let line = line.replace(char::is_control, " ");
+                    let cut: String = line.trim().chars().take(LONGEST_LINE).collect();
+                    cut.trim_end().to_owned()
+                })
+                .filter(|line| !line.is_empty())
+                .take(MOST_LINES)
+                .collect()
+        }
+        Self {
+            wake: clean(self.wake),
+            hit: clean(self.hit),
+            shake: clean(self.shake),
+            throw: clean(self.throw),
+            land: clean(self.land),
+        }
+    }
+
+    /// Whatever is no phrase is left out.
+    fn parse(value: Option<&Value>) -> Self {
+        let list = |key: &str| {
+            let entries = value.and_then(|value| value.get(key)).and_then(Value::as_array);
+            let texts = entries.into_iter().flatten().filter_map(Value::as_str);
+            texts.map(str::to_owned).collect()
+        };
+        Self {
+            wake: list("wake"),
+            hit: list("hit"),
+            shake: list("shake"),
+            throw: list("throw"),
+            land: list("land"),
+        }
+        .cleaned()
+    }
+}
+
 /// The last version that was about to be installed over this one.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Tried {
@@ -94,6 +151,7 @@ pub struct Settings {
     pub linger: bool,
     /// Whether new versions are looked for and installed. Without it nothing goes to the internet.
     pub update: bool,
+    pub lines: Lines,
     /// The version of the app that last told that nothing is linked. Not for the pages.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub met: Option<String>,
@@ -120,6 +178,7 @@ impl Default for Settings {
             shortcut: true,
             linger: true,
             update: true,
+            lines: Lines::default(),
             met: None,
             tried: None,
         }
@@ -149,6 +208,7 @@ impl Settings {
             shortcut: field(&value, "shortcut").unwrap_or(default.shortcut),
             linger: field(&value, "linger").unwrap_or(default.linger),
             update: field(&value, "update").unwrap_or(default.update),
+            lines: Lines::parse(value.get("lines")),
             met: field(&value, "met"),
             tried: field(&value, "tried"),
         }
@@ -473,6 +533,33 @@ mod tests {
     }
 
     #[test]
+    fn own_lines_are_trimmed_and_limited() {
+        let long = "🐢".repeat(81);
+        let many: Vec<String> = (0..25).map(|i| i.to_string()).collect();
+        let lines = Lines {
+            wake: vec!["  bir ".into(), "".into(), " \t".into(), "a\nb".into()],
+            hit: vec![long, "ş".repeat(80)],
+            shake: many,
+            ..Lines::default()
+        }
+        .cleaned();
+        assert_eq!(lines.wake, ["bir", "a b"]);
+        assert_eq!(lines.hit, ["🐢".repeat(80), "ş".repeat(80)]);
+        assert_eq!((lines.shake.len(), lines.shake[19].as_str()), (20, "19"));
+    }
+
+    #[test]
+    fn bad_lines_cost_only_themselves() {
+        for text in ["null", "7", r#""bir""#, "[]", "{}", r#"{"wake": "bir", "hit": 3}"#] {
+            let text = format!(r#"{{"volume": 7, "lines": {text}}}"#);
+            assert_eq!(Settings::parse(&text), Settings { volume: 7, ..Settings::default() }, "{text}");
+        }
+        let text = r#"{"lines": {"wake": [1, " bir ", null, ""], "throw": ["uç"], "land": {}}}"#;
+        let lines = Lines { wake: vec!["bir".into()], throw: vec!["uç".into()], ..Lines::default() };
+        assert_eq!(Settings::parse(text), Settings { lines, ..Settings::default() });
+    }
+
+    #[test]
     fn changes_survive_a_restart() {
         let folder = std::env::temp_dir().join(format!("ayar-{}", std::process::id()));
         let path = folder.join("alt").join("ayarlar.json");
@@ -489,6 +576,7 @@ mod tests {
             shortcut: false,
             linger: false,
             update: false,
+            lines: Lines { land: vec!["Yine!".into()], ..Lines::default() },
             met: Some("0.0.1".into()),
             tried: Some(Tried { version: "0.0.2".into(), at: 1_800_000_000 }),
         };

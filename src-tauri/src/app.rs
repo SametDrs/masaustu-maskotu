@@ -37,7 +37,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SM_SWAPBUTTON, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
 };
 
-const TOOLTIP: &str = "Masaüstü Yaratığı";
+const TOOLTIP: &str = "Masaüstü Maskotu";
 const TICK: Duration = Duration::from_millis(250);
 /// The longest a new alert waits to learn its screen and the microphone.
 const PICK: Duration = Duration::from_millis(280);
@@ -345,6 +345,8 @@ pub struct Payload {
     pub muted: bool,
     /// What the calm creature says in its balloon when nothing is linked yet.
     pub hint: Option<&'static str>,
+    /// Seconds the turn behind the alert on screen took, if it is done.
+    pub worked: Option<u64>,
 }
 
 #[derive(Debug, Default)]
@@ -1180,7 +1182,8 @@ impl<D: Desktop> Engine<D> {
         let calm = on_screen.stage == Stage::Calm;
         let clear = self.ready && visible && calm && !self.muted() && self.locked.is_none();
         let hint = self.meeting.tick(self.view.stage != Stage::Calm, clear, now);
-        let payload = Payload { visible, view: on_screen, helpers, quiet, muted, hint };
+        let worked = on_screen.session.as_deref().and_then(|session| self.state.worked(session));
+        let payload = Payload { visible, view: on_screen, helpers, quiet, muted, hint, worked };
         let news = self.ready && self.preparing.is_none() && self.sent.as_ref() != Some(&payload);
         let payload = news.then(|| {
             self.sent = Some(payload.clone());
@@ -1965,7 +1968,7 @@ fn listen(app: AppHandle, engine: Sender<Message>, heard: Arc<Heard>) {
 }
 
 fn notify(app: &AppHandle, body: String) {
-    let _ = app.notification().builder().title("Masaüstü Yaratığı").body(body).show();
+    let _ = app.notification().builder().title("Masaüstü Maskotu").body(body).show();
 }
 
 /// The parts of the tray that change while muted.

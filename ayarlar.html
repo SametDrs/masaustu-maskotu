@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
-    <title>Yaratık ayarları</title>
+    <title>Maskot ayarları</title>
     <link rel="stylesheet" href="/src/ayarlar.css" />
   </head>
   <body>
@@ -18,7 +18,7 @@
         <div class="row">
           <label for="sound">Ses</label>
           <input id="volume" type="range" min="0" max="100" step="5" aria-label="Ses düzeyi" />
-          <button id="listen" type="button" aria-label="Uyarı sesini dinle">Dinle</button>
+          <button id="listen" type="button" aria-label="Uyarı seslerini dinle">Dinle</button>
           <input id="sound" type="checkbox" role="switch" />
         </div>
         <div class="row">
@@ -52,7 +52,7 @@
           </div>
         </div>
         <div class="row">
-          <span>Konum<small>Yaratığı tutup sürükleyebilirsin</small></span>
+          <span>Konum<small>Maskotu tutup sürükleyebilirsin</small></span>
           <button id="reset" type="button">Yerini sıfırla</button>
         </div>
         <div class="row wrap">
@@ -95,6 +95,27 @@
           <span><span id="version">Sürüm</span><small>Bütün sürümler ve elle indirme tarayıcıda</small></span>
           <button id="releases" type="button">Sürümler sayfası</button>
         </div>
+      </div>
+      <div class="card">
+        <details id="lines">
+          <summary>Replikler</summary>
+          <p class="hint">Her satır bir replik; en çok 20 satır, satır başına 80 karakter. Hazır repliklere eklenir.</p>
+          <label for="lines-wake">Uyanınca</label>
+          <textarea id="lines-wake" data-occasion="wake" rows="3" spellcheck="false" aria-describedby="lines-wake-cut"></textarea>
+          <p id="lines-wake-cut" class="hint" role="status"></p>
+          <label for="lines-hit">Vurunca</label>
+          <textarea id="lines-hit" data-occasion="hit" rows="3" spellcheck="false" aria-describedby="lines-hit-cut"></textarea>
+          <p id="lines-hit-cut" class="hint" role="status"></p>
+          <label for="lines-shake">Sallanınca</label>
+          <textarea id="lines-shake" data-occasion="shake" rows="3" spellcheck="false" aria-describedby="lines-shake-cut"></textarea>
+          <p id="lines-shake-cut" class="hint" role="status"></p>
+          <label for="lines-throw">Fırlatılınca</label>
+          <textarea id="lines-throw" data-occasion="throw" rows="3" spellcheck="false" aria-describedby="lines-throw-cut"></textarea>
+          <p id="lines-throw-cut" class="hint" role="status"></p>
+          <label for="lines-land">Yere inince</label>
+          <textarea id="lines-land" data-occasion="land" rows="3" spellcheck="false" aria-describedby="lines-land-cut"></textarea>
+          <p id="lines-land-cut" class="hint" role="status"></p>
+        </details>
       </div>
       <p id="error" class="error" role="alert"></p>
     </main>

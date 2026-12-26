@@ -166,13 +166,14 @@ pub struct Brought {
 }
 
 /// Brings the window of a session forward and its tab with it. `None` if the user has chosen something
-/// else meanwhile. Can take more than a second, but the window only waits for that if Windows Terminal has
-/// several: then it is not certain before which one it is.
+/// else meanwhile. Can take more than a second, but the window only waits for that if it is not the only one
+/// of Windows Terminal that can be seen: then it is not certain before which one it is.
 pub fn bring(window: isize, goal: &Goal, turn: u64) -> Option<Brought> {
     let owner = window::owner(window);
     let exe = window::exe(owner).unwrap_or_default();
-    let several = exe.eq_ignore_ascii_case(WINDOWS_TERMINAL) && window::windows_of(owner).len() != 1;
-    if !several {
+    // A window left over from before can be hidden.
+    let certain = !exe.eq_ignore_ascii_case(WINDOWS_TERMINAL) || window::windows_of(owner) == [window];
+    if certain {
         window::focus(window);
     }
     let created = goal.created.filter(|time| window::life(goal.pid) == Life::Running(*time));
@@ -190,10 +191,17 @@ pub fn bring(window: isize, goal: &Goal, turn: u64) -> Option<Brought> {
     if !latest(turn) {
         return None;
     }
-    if several {
-        window::focus(found.unwrap_or(window));
+    if let Some(next) = still_to_focus(certain, window, found) {
+        window::focus(next);
     }
     Some(Brought { look, window: found })
+}
+
+/// The window to bring forward after the search for the tab. If the guess was `certain`, that one has
+/// come forward already, but the tab may have turned up in another one all the same.
+fn still_to_focus(certain: bool, guess: isize, found: Option<isize>) -> Option<isize> {
+    let window = found.unwrap_or(guess);
+    (!certain || window != guess).then_some(window)
 }
 
 /// Opens the address. Only for one from a session that runs in Warp.
@@ -417,6 +425,18 @@ impl<C: Console> Title<C> {
         Self { console, name, old: Mutex::new(Old::Untouched) }
     }
 
+    /// Clears a title that a helper left behind. Any other one stays. Nothing changes after that.
+    fn clean(&self) {
+        let mut state = self.old.lock().unwrap_or_else(PoisonError::into_inner);
+        if !matches!(*state, Old::Untouched) {
+            return;
+        }
+        *state = Old::Over;
+        if self.console.title().is_some_and(|title| !title.is_empty() && worth_keeping(title).is_empty()) {
+            self.console.set_title("");
+        }
+    }
+
     /// `false` if it could not be, or must not be any more.
     fn replace(&self) -> bool {
         let mut state = self.old.lock().unwrap_or_else(PoisonError::into_inner);
@@ -485,6 +505,9 @@ trait Tabs {
 fn choose<T: Tabs>(tabs: &T, title: &Title<impl Console>, wanted: &impl Fn() -> bool) -> Option<isize> {
     // Asked before the title changes: a terminal that hangs leaves it alone.
     if let ([(_, only)], 1) = (tabs.list()?.as_slice(), tabs.windows()) {
+        if wanted() {
+            title.clean();
+        }
         return Some(tabs.window(only));
     }
     let tab = if wanted() && title.replace() { shown(tabs, title, wanted) } else { None };
@@ -796,6 +819,35 @@ mod tests {
         // The other window or its tabs are hidden, and the session may be in there.
         assert_eq!(choose(&Bar::new(&console, 2, &[(10, Some("x"))]), &title(&console), &|| true), None);
         assert_eq!(console.now(), "same");
+    }
+
+    #[test]
+    fn a_title_left_behind_is_cleared_in_the_only_tab_too() {
+        let left = format!("{TITLE}{:?}", GUID::from_u128(0xab));
+        for (old, wanted, now) in [(&left, true, ""), (&left, false, &left), (&"yaratik-2".into(), true, "yaratik-2")] {
+            let console = Fake::new(old);
+            let bar = Bar::new(&console, 1, &[(10, None)]);
+            assert_eq!(choose(&bar, &title(&console), &|| wanted), Some(10));
+            assert_eq!(console.now(), now);
+            assert_eq!(console.changes(), usize::from(old != now));
+        }
+        // Too late: whoever waited has given up.
+        let console = Fake::new(&left);
+        let title = title(&console);
+        assert!(title.replace() && title.restore());
+        console.set_title(&left);
+        title.clean();
+        assert_eq!(console.now(), left);
+    }
+
+    #[test]
+    fn the_window_with_the_tab_comes_forward_in_any_case() {
+        assert_eq!(still_to_focus(true, 10, None), None); // it is in front already
+        assert_eq!(still_to_focus(true, 10, Some(10)), None);
+        assert_eq!(still_to_focus(true, 10, Some(20)), Some(20));
+        assert_eq!(still_to_focus(false, 10, Some(20)), Some(20));
+        assert_eq!(still_to_focus(false, 10, Some(10)), Some(10));
+        assert_eq!(still_to_focus(false, 10, None), Some(10));
     }
 
     #[test]

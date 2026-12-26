@@ -23,6 +23,7 @@ import { LINGER, Pet } from "./pet";
 import { cornered, HOLD_FOR, PHRASE_FOR, CALM_AFTER, Poke } from "./poke";
 import { bears, newest, SAMPLE, Still, stillWanted, Visit, type Row } from "./sessions";
 import { DEFAULTS, type Settings } from "./settings";
+import { Waiting } from "./waiting";
 import {
   entered, fromDesktop, inside, Lookout, loudness, monitorAt, neighbour, onDesktop, onlyAside, pixels, sameMonitor,
   screenOf, toDesktop, type Monitor,
@@ -81,7 +82,8 @@ let holdTimer: number | undefined;
 let phrase = ""; // what it says when it is played with, or wakes; an alert's text comes first
 let phraseTimer: number | undefined; // not set for one that only waits for the end of the flight
 let spared = 0; // until then only another throw cuts the phrase off
-let landing: { text: string; time?: number } | undefined; // said after the phrase
+const waiting = new Waiting(); // said after the phrase
+let owedTimer: number | undefined;
 let awake = false; // for a moment, out of its sleep
 let wakeTimer: number | undefined; // until it wakes, then until it sleeps on
 let holding: number | undefined; // the pointer that pressed the creature
@@ -726,7 +728,8 @@ function say(text: string | undefined, { flying = false, time = PHRASE_FOR } = {
   phraseTimer = window.setTimeout(() => {
     phraseTimer = undefined;
     if (flying && flight) return; // `stopFall` ends it
-    const next = landing;
+    waiting.said(phrase);
+    const next = waiting.next();
     hush();
     if (next) say(next.text, { time: next.time });
     draw();
@@ -735,17 +738,26 @@ function say(text: string | undefined, { flying = false, time = PHRASE_FOR } = {
 }
 
 /** Says it as soon as the phrase before it has had its time. */
-function sayNext(text: string, time?: number) {
-  if (phraseTimer === undefined) say(text, { time });
-  else landing = { text, time };
+function sayNext(text: string) {
+  if (phraseTimer === undefined) say(text);
+  else waiting.landing = { text };
 }
 
+/** Says what must not get lost, unless something is being said: then its turn comes after that. */
+function sayOwed() {
+  const next = phraseTimer === undefined ? waiting.next() : undefined;
+  if (next) say(next.text, { time: next.time });
+}
+
+/** What must not get lost is said again once whoever calls this is done. */
 function hush() {
   clearTimeout(phraseTimer);
   phraseTimer = undefined;
   phrase = "";
   spared = 0;
-  landing = undefined;
+  waiting.landing = undefined;
+  clearTimeout(owedTimer);
+  if (waiting.owed) owedTimer = window.setTimeout(sayOwed);
 }
 
 /** Sleeps on, if it was awake, and counts anew until it wakes. The caller draws. */
@@ -974,6 +986,7 @@ function petting() {
 
 /** A hint ends a series of clicks as an alert does, but not petting. */
 function settle() {
+  waiting.owed = undefined;
   doze();
   hush();
   return calmDown();
@@ -995,7 +1008,7 @@ function waitForCalm() {
 
 /** A click while nothing is up. Says whether it is the first of its series. */
 function poked(): boolean {
-  landing = undefined;
+  waiting.landing = undefined;
   if (stopShot()) retarget(); // it walks home while it is poked
   const before = poke.hurt;
   const hit = poke.click(performance.now(), fleeing !== undefined && cornered(pose.x, screen));
@@ -1044,7 +1057,7 @@ function poked(): boolean {
 /** Takes the creature off its path and into the hand. */
 function lift() {
   calmDown(); // a drag is no poke
-  landing = undefined;
+  waiting.landing = undefined;
   stopShot();
   stopFall();
   endPeek();
@@ -1131,7 +1144,7 @@ function dragging() {
     crossing.disown();
     void survey();
     drag.press(pointer, pose, poke.active ? POKE_SLOP : undefined);
-    landing = undefined;
+    waiting.landing = undefined;
     doze();
     draw();
     hand.press();
@@ -1205,7 +1218,10 @@ function applySettings(next: Settings) {
 function show(payload: Payload) {
   const before = current;
   if (payload.quiet) audio = void audio?.close(); // cuts off a knock still sounding
-  if (payload.muted) hush();
+  if (payload.muted) {
+    waiting.owed = undefined;
+    hush();
+  }
   const returned = shown && (payload.returns ?? 0) > (before.returns ?? 0);
   // Little ones coming and going, a hint, a mute, a summary, and the sound going off, disturb nothing.
   const hinted = shown && !before.hint && !!payload.hint;
@@ -1338,7 +1354,10 @@ async function start() {
     // The button is up, or Esc was pressed, and this page may not know.
     await listen<boolean>("let-go", (event) => letGo(!event.payload));
     await listen<string>("look", (event) => {
-      queue = queue.then(() => sayNext(event.payload, LOOK_FOR)).catch(console.error);
+      queue = queue.then(() => {
+        waiting.owed = { text: event.payload, time: LOOK_FOR };
+        sayOwed();
+      }).catch(console.error);
     });
     await listen("screen", () => (queue = queue.then(() => lookout.changed())));
     // The cursor left the creature and the card; the window no longer hears of it.

@@ -80,6 +80,8 @@ const DOOR_WAIT: Duration = Duration::from_secs(10);
 const LANDING: Duration = Duration::from_secs(20);
 /// How long fullscreen must hold, either way, before it counts.
 const STABLE: Duration = Duration::from_millis(500);
+/// How long the page may be unable to say which tab to look for, before that is no news any more.
+const LOOK_WITHIN: Duration = Duration::from_secs(5);
 /// How long a new alert waits for the window lookup that may show the user is already there.
 const HOLD: Duration = Duration::from_secs(1);
 /// Pause between lookups for a session whose window was not found.
@@ -379,6 +381,8 @@ pub struct Tick {
     pub carried: bool,
     /// The hint has been seen, so this version of the app is done with it.
     pub met: bool,
+    /// Which tab to look for. The page can say it once it has heard the payload.
+    pub look: Option<String>,
 }
 
 /// How a move of the overlay went.
@@ -470,6 +474,8 @@ pub struct Engine<D: Desktop> {
     /// The stage and alert on screen, which may be the demo's.
     raised: (Stage, u64),
     sent: Option<Payload>,
+    /// The page is still to say which tab to look for, until then.
+    looking: Option<(Goal, Instant)>,
     ready: bool,
     fullscreen: Option<bool>,
     changing_since: Option<Instant>,
@@ -567,6 +573,7 @@ impl<D: Desktop> Engine<D> {
             demo: None,
             demos: 0,
             sent: None,
+            looking: None,
             ready: false,
             fullscreen: None,
             changing_since: None,
@@ -853,6 +860,7 @@ impl<D: Desktop> Engine<D> {
     fn go_back(&mut self, now: Instant) -> Option<isize> {
         let way = self.way_back.take().filter(|way| self.leads(way, now))?;
         self.pauses.back(&self.state, |_| true);
+        self.looking = None;
         Some(way.window)
     }
 
@@ -1133,6 +1141,7 @@ impl<D: Desktop> Engine<D> {
     /// window counts as seeing it.
     pub fn clicked(&mut self, session: &str, now: Instant) -> Option<isize> {
         self.demo = None;
+        self.looking = None;
         let window = self.terminals.get(session).and_then(|t| t.window);
         let window = window.filter(|window| self.desktop.alive(*window));
         match window {
@@ -1184,15 +1193,17 @@ impl<D: Desktop> Engine<D> {
         }
     }
 
-    /// What to say when the window of the session came forward, but perhaps not its tab. Once for each
-    /// process. Nothing over an alert, or while muted.
-    pub fn look(&mut self, goal: &Goal, now: Instant) -> Option<String> {
-        let busy = self.view.stage != Stage::Calm || self.demo.is_some() || self.locked.is_some();
-        if busy || self.muted() {
-            return None;
-        }
+    /// The window of the session came forward, but perhaps not its tab. A tick soon says so, as soon as
+    /// the page can. Not to be called after a newer choice.
+    pub fn look(&mut self, goal: Goal, now: Instant) {
+        self.looking = Some((goal, now + LOOK_WITHIN));
+    }
+
+    /// What to say about that tab. Once for each process.
+    fn look_for(&mut self, now: Instant) -> Option<String> {
+        let (goal, _) = self.looking.take().filter(|(_, until)| now < *until)?;
         let row = self.state.list(now).into_iter().find(|row| row.session == goal.session)?;
-        if std::mem::replace(&mut self.reached(goal)?.told, true) {
+        if std::mem::replace(&mut self.reached(&goal)?.told, true) {
             return None;
         }
         Some(match absence::short(&row.project) {
@@ -1314,7 +1325,8 @@ impl<D: Desktop> Engine<D> {
         let worked = on_screen.session.as_deref().filter(|_| self.locked.is_none());
         let worked = worked.and_then(|session| self.state.worked(session));
         let alert = self.ready && visible && !calm && !demoing && self.preparing.is_none();
-        let summary = self.greet(alert, clear && hint.is_none(), now);
+        let unhinted = hint.is_none();
+        let summary = self.greet(alert, clear && unhinted, now);
         let returns = self.returns;
         let payload =
             Payload { visible, view: on_screen, helpers, quiet, muted, job, hint, worked, summary, returns };
@@ -1323,7 +1335,11 @@ impl<D: Desktop> Engine<D> {
             self.sent = Some(payload.clone());
             payload
         });
-        Tick { video, payload, raise, screen, carried, met: self.meeting.news() }
+        // What the page has heard by now lets it speak. After a click the overlay may still count as
+        // hidden, until the end of a fullscreen video has settled.
+        let speaks = clear && unhinted && !demoing && self.preparing.is_none();
+        let look = if speaks { self.look_for(now) } else { None };
+        Tick { video, payload, raise, screen, carried, met: self.meeting.news(), look }
     }
 }
 
@@ -1910,11 +1926,9 @@ fn run_engine(overlay: Overlay, tray: Tray, rx: Receiver<Message>, tx: Sender<Me
                 if let Some(found) = brought.window {
                     engine.found(&goal, guess, found);
                 }
-                let text = brought.look.then(|| engine.look(&goal, Instant::now())).flatten();
-                if let Some(text) = text {
-                    let page = overlay.window.clone();
-                    // Posted like the views, so it comes after that of the click.
-                    let _ = app.run_on_main_thread(move || drop(page.emit("look", text)));
+                if brought.look {
+                    engine.look(goal, Instant::now());
+                    due = Instant::now();
                 }
             }
             // The user has gone on.
@@ -1995,6 +2009,7 @@ fn run_engine(overlay: Overlay, tray: Tray, rx: Receiver<Message>, tx: Sender<Me
                 Action::MarkSeen => Ok(()),
             };
         }
+        let look = tick.look.take();
         if tick.screen.is_some() || tick.raise || tick.payload.is_some() {
             let (overlay, answer) = (overlay.clone(), tx.clone());
             // Posted like the above. Every view goes this way, so none overtakes another.
@@ -2004,6 +2019,11 @@ fn run_engine(overlay: Overlay, tray: Tray, rx: Receiver<Message>, tx: Sender<Me
                     let _ = answer.send(Message::Moved(screen, how));
                 }
             });
+        }
+        if let Some(text) = look {
+            let page = overlay.window.clone();
+            // Posted like the views, so it comes after the one that lets the page say it.
+            let _ = app.run_on_main_thread(move || drop(page.emit("look", text)));
         }
     }
 }
@@ -3187,33 +3207,72 @@ mod tests {
     fn the_tab_to_look_for_is_named_only_while_nothing_else_is_up() {
         let t = Instant::now();
         let (mut e, _) = engine(&[("a", 1, 10), ("b", 2, 20)], t);
-        let (a, b) = (goal("a", 1), goal("b", 2));
         e.ready();
         e.tick(t);
         e.clicked("a", t);
-        e.tick(t);
-        assert_eq!(e.look(&a, t), None); // the alert of the other one
+        e.look(goal("a", 1), t);
+        assert_eq!(e.tick(t).look, None); // the alert of the other one
         e.clicked("b", t);
-        assert_eq!(e.look(&b, t), None); // the page still shows it
-        e.tick(t);
+        e.look(goal("b", 2), t);
         e.demo(t);
-        assert_eq!(e.look(&b, t), None);
+        assert_eq!(e.tick(t).look, None);
         e.clicked("b", t);
+        e.look(goal("b", 2), t);
         e.mute(Some(ms(1000)), t);
-        assert_eq!(e.look(&b, t), None);
+        assert_eq!(e.tick(t).look, None);
         e.mute(None, t);
         e.lock(true, t);
-        assert_eq!(e.look(&b, t), None);
+        assert_eq!(e.tick(t).look, None);
         e.lock(false, t);
-        assert_eq!(e.look(&goal("c", 1), t), None);
         // None of these counted as told.
-        assert_eq!(e.look(&b, t).as_deref(), Some("p sekmesine bak"));
+        assert_eq!(e.tick(t).look.as_deref(), Some("p sekmesine bak"));
+        assert_eq!(e.tick(t).look, None);
+        e.look(goal("c", 1), t);
+        assert_eq!(e.tick(t).look, None);
         for (project, text) in [("", "Oturumun sekmesine bak".to_owned()), (&"ş".repeat(99), format!("{}… sekmesine bak", "ş".repeat(23)))] {
             e.event(Event { project: project.into(), ..event("n", Kind::Working) }, Some(3), t);
-            e.tick(t);
-            assert_eq!(e.look(&goal("n", 3), t), Some(text));
+            e.look(goal("n", 3), t);
+            assert_eq!(e.tick(t).look, Some(text));
             e.event(event("n", Kind::Closed), Some(3), t);
         }
+    }
+
+    #[test]
+    fn the_tab_to_look_for_waits_until_the_page_can_say_it() {
+        let t = Instant::now();
+        let start = || {
+            let (mut e, fake) = engine(&[("a", 1, 10)], t);
+            e.ready();
+            fake.full.set(true);
+            e.tick(t);
+            assert_eq!(e.clicked("a", t), Some(10));
+            fake.full.set(false); // the terminal is in front of the video now
+            e.look(goal("a", 1), t);
+            (e, fake)
+        };
+        let (mut e, _) = start();
+        let mut visible = false;
+        let said: Vec<_> = (0..12)
+            .filter(|i| {
+                let tick = e.tick(t + ms(250 * i));
+                visible = tick.payload.map_or(visible, |payload| payload.visible);
+                assert!(visible || tick.look.is_none());
+                tick.look.is_some()
+            })
+            .collect();
+        assert_eq!(said, [2]); // as soon as the end of the fullscreen has settled
+        // Hidden for too long it is no news any more, and it does not count as told.
+        let (mut e, fake) = start();
+        fake.full.set(true);
+        assert!((0..20).all(|i| e.tick(t + ms(250 * i)).look.is_none()));
+        fake.full.set(false);
+        assert!((20..40).all(|i| e.tick(t + ms(250 * i)).look.is_none()));
+        e.look(goal("a", 1), t + ms(10_000));
+        assert!(e.tick(t + ms(10_000)).look.is_some());
+        // The user has gone on meanwhile.
+        let (mut e, _) = start();
+        e.clicked("a", t + ms(100));
+        assert!((1..20).all(|i| e.tick(t + ms(250 * i)).look.is_none()));
     }
 
     #[test]
@@ -3223,16 +3282,18 @@ mod tests {
         e.ready();
         e.clicked("a", t);
         e.clicked("b", t);
-        e.tick(t);
-        assert!(e.look(&goal("a", 1), t).is_some());
-        assert!(e.look(&goal("a", 1), t).is_none());
-        assert!(e.look(&goal("b", 2), t).is_some());
+        let told = |e: &mut Engine<Fake>, session, pid| {
+            e.look(goal(session, pid), t);
+            e.tick(t).look.is_some()
+        };
+        assert!(told(&mut e, "a", 1));
+        assert!(!told(&mut e, "a", 1));
+        assert!(told(&mut e, "b", 2));
         // Resumed in another process, and what was meant for the old one comes too late.
         e.event(event("a", Kind::Working), Some(3), t);
-        e.tick(t);
-        assert!(e.look(&goal("a", 1), t).is_none());
-        assert!(e.look(&goal("a", 3), t).is_some());
-        assert!(e.look(&goal("a", 3), t).is_none());
+        assert!(!told(&mut e, "a", 1));
+        assert!(told(&mut e, "a", 3));
+        assert!(!told(&mut e, "a", 3));
     }
 
     #[test]

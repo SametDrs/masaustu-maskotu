@@ -28,7 +28,7 @@ import {
 } from "./surroundings";
 
 type View = { agent: "claude" | "agy"; mood: Mood; stage: Stage; text: string; question: boolean; session: string | null; alert: number };
-type Payload = { view: View; visible: boolean; helpers?: number; quiet?: boolean; muted?: boolean; hint?: string | null; worked?: number | null };
+type Payload = { view: View; visible: boolean; helpers?: number; quiet?: boolean; muted?: boolean; hint?: string | null; worked?: number | null; summary?: string | null; returns?: number };
 
 const element = (id: string) => document.getElementById(id)!;
 const creature = element("creature");
@@ -63,7 +63,8 @@ const hand = new Throw(); // how fast it goes
 const shake = new Shake();
 const poke = new Poke();
 const speaker = new Speaker();
-const quip = (occasion: Occasion) => speaker.line(occasion, settings.lines[occasion], new Date().getHours());
+const quip = (occasion: Occasion | "back") =>
+  speaker.line(occasion, occasion === "back" ? [] : settings.lines[occasion], new Date().getHours());
 const pet = new Pet();
 let petted = false; // eyes closed, hearts rising
 let petTimer: number | undefined;
@@ -113,6 +114,10 @@ const still = new Still(openCard);
 const homes = new Homes(({ home, screen }) => invoke("set_home", { home, screen }));
 // Set while the card is open: asks again what it shows.
 let listing: (() => Promise<void>) | undefined;
+// Set while the card is open because the summary was clicked: the creature stands still then, wherever
+// it is. The alert that had it away from home, or -1 if none had.
+let summoned: number | undefined;
+let pressedSummary = false; // the last press was on the summary
 let listTimer: number | undefined;
 let leaveTimer: number | undefined;
 
@@ -131,7 +136,9 @@ const place = () =>
 
 /** What the calm creature says to someone whose agents are not linked yet. */
 const hint = () => (current.visible && current.view.stage === "calm" ? current.hint : null) || "";
-const words = () => current.view.text || hint() || phrase;
+/** What came up while the user was away. For a while the alert on screen says this instead. */
+const summary = () => (current.visible && current.view.stage !== "calm" ? current.summary : null) || "";
+const words = () => summary() || current.view.text || hint() || phrase;
 
 /** A browser's page stands in for a monitor, with a taskbar at its foot. */
 function pageMonitor(): Monitor {
@@ -633,6 +640,7 @@ function retarget() {
   if (crossing.waiting) return; // `goOn` does it then
   if (poke.active) return; // it stays or flees until it has calmed down
   if (staying) return draw(); // the bubble does not wait
+  if (summoned !== undefined) return draw(); // `closeCard` does it then
   pacing = undefined; // it goes on from the centre, if at all
   const head = peeking ? headOut() : undefined;
   if (!head) endPeek();
@@ -718,25 +726,33 @@ function doze() {
   }
   const { view, visible } = current;
   if (shown && visible && view.mood === "sleep" && view.stage === "calm") {
-    wakeTimer = window.setTimeout(wake, wakeAfter(Math.random()));
+    wakeTimer = window.setTimeout(() => wake(), wakeAfter(Math.random()));
   }
 }
 
 /** Whether nothing else is going on. */
-const mayWake = () =>
-  maySpeak() && current.view.mood === "sleep" && !current.quiet && !listing && holding === undefined && !airborne() &&
-  !poke.active && !petted && !peeking && !fading && !phrase && arrived();
+const idle = () =>
+  maySpeak() && !current.quiet && !listing && holding === undefined && !airborne() &&
+  !poke.active && !petted && !peeking && !fading && !phrase;
 
 /** Opens its eyes and says something, for a moment. */
-function wake() {
-  if (!mayWake()) return doze();
+function wake(occasion: "wake" | "back" = "wake") {
+  if (!idle() || current.view.mood !== "sleep" || !arrived()) return doze();
+  clearTimeout(wakeTimer);
   awake = true;
   void showImage().catch(console.error);
-  say(quip("wake"), { time: AWAKE_FOR });
+  say(quip(occasion), { time: AWAKE_FOR });
   wakeTimer = window.setTimeout(() => {
     doze();
     draw();
   }, AWAKE_FOR);
+}
+
+/** The user is back after a long time, and nothing has come up. */
+function greet() {
+  if (!idle()) return;
+  if (current.view.mood === "sleep") wake("back");
+  else say(quip("back"), { time: AWAKE_FOR });
 }
 
 /** Ends the series of clicks, whatever it was doing. The caller says where to go next. */
@@ -766,10 +782,34 @@ function halt() {
   target = { ...pose, tilt: 0 };
 }
 
-/** Whether the card belongs on screen at all. */
+/** Whether the card belongs on screen at all. Away from home only the summary opens it, and any other
+ *  alert closes it. */
 function cardFits() {
   const { view, visible } = current;
-  return visible && (view.stage === "calm" || view.stage === "bubble") && !hint();
+  return visible && (!away(view.stage) || summoned === view.alert) && !hint();
+}
+
+/** The summary was read, or the card says the same. */
+function told() {
+  if (!summary()) return;
+  current = { ...current, summary: null };
+  if (isTauri()) void invoke("summarized").catch(console.error);
+}
+
+/** The summary was clicked: opens the card where the creature is, and leaves the alert as it is. */
+function summon() {
+  if (listing || !current.visible || hint() || holding !== undefined || airborne()) return;
+  endPeek();
+  stopShot();
+  const { view } = current;
+  summoned = away(view.stage) ? view.alert : -1;
+  // It must not walk away from under the hand.
+  halt();
+  if (frame !== undefined) cancelAnimationFrame(frame);
+  frame = undefined;
+  pacing = undefined;
+  creature.classList.remove("moving");
+  list();
 }
 
 /** The hand has rested: opens the card, unless something else is going on. */
@@ -779,6 +819,11 @@ function openCard() {
   if (!strolling && !arrived()) return;
   if (!creature.matches(":hover")) return; // it went, or the creature did
   halt();
+  list();
+}
+
+/** Opens the card. */
+function list() {
   doze();
   const ask = latest(
     () => (isTauri() ? invoke<Row[]>("sessions") : Promise.resolve(SAMPLE)),
@@ -786,6 +831,7 @@ function openCard() {
       if (listing !== ask) return; // for a card closed since
       if (!stillWanted(!card.element.hidden, leaveTimer !== undefined)) return;
       card.show(rows);
+      told();
       draw();
     },
   );
@@ -801,6 +847,10 @@ function closeCard() {
   listing = undefined;
   clearInterval(listTimer);
   card.hide();
+  if (summoned !== undefined) {
+    summoned = undefined;
+    retarget();
+  }
   draw();
   scheduleStroll();
 }
@@ -1036,6 +1086,7 @@ function letGo(keep: boolean) {
 function dragging() {
   creature.addEventListener("pointerdown", (event) => {
     if (event.button !== 0 || !event.isPrimary || !current.visible) return;
+    pressedSummary = summary() !== "";
     letGo(true); // the last ending may have been missed
     if (crossing.waiting) return; // it is not to be seen, and gone in a moment
     holding = event.pointerId;
@@ -1121,14 +1172,17 @@ function show(payload: Payload) {
   const before = current;
   if (payload.quiet) audio = void audio?.close(); // cuts off a knock still sounding
   if (payload.muted) hush();
-  // Little ones coming and going, a hint, a mute, and the sound going off, disturb nothing.
+  const returned = shown && (payload.returns ?? 0) > (before.returns ?? 0);
+  // Little ones coming and going, a hint, a mute, a summary, and the sound going off, disturb nothing.
   const hinted = shown && !before.hint && !!payload.hint;
   if (shown && onlyAside(before, payload)) {
     current = payload;
     if (before.quiet || before.muted || before.hint || payload.quiet || payload.muted) doze();
     if (!cardFits()) closeCard();
+    if (!card.element.hidden) told();
     if (hinted && settle()) retarget();
-    return draw();
+    draw();
+    return returned ? greet() : undefined;
   }
   // The first view has nothing to move from, and off the screen nobody would see it.
   const moves = shown && !drag.active && !airborne() && !offScreen(pose, screen) ? movesFor(before, payload) : [];
@@ -1144,6 +1198,7 @@ function show(payload: Payload) {
   else if (hinted) settle();
   else doze();
   if (!cardFits()) closeCard();
+  if (!card.element.hidden) told();
   if (anchor?.alert !== view.alert || !away(view.stage)) anchor = undefined;
   if (away(view.stage)) strollX = undefined; // it returns home, not to its last stroll
   creature.dataset.mood = view.mood;
@@ -1168,10 +1223,11 @@ function show(payload: Payload) {
   if (celebration.due(view, payload.visible, payload.worked) && !reducedMotion.matches) {
     burst({ x: pose.x, y: pose.y - pose.size / 2 }, pose.size);
   }
+  if (returned) greet();
 }
 
-/** Browser only: keys 1-9, 0, s, f, q, a, m and h stand in for the backend; + and - change the number
- *  of little ones. */
+/** Browser only: keys 1-9, 0, s, f, q, a, m, h, o and r stand in for the backend; + and - change the
+ *  number of little ones. */
 function devKeys() {
   const view = (mood: Mood, stage: Stage, text = "", question = false): View => {
     const alert = current.view.alert + (stage === "calm" || stage === "bubble" ? 1 : 0);
@@ -1197,6 +1253,8 @@ function devKeys() {
       return current;
     },
     h: () => ({ ...current, hint: current.hint ? null : "Seni henüz duyamıyorum. Bağlamak için bana tıkla" }),
+    o: () => ({ ...current, summary: current.summary ? null : "sbypass 4 dakikadır bekliyor, portfolyo bitti" }),
+    r: () => ({ ...current, returns: (current.returns ?? 0) + 1 }),
     "+": () => ({ ...current, helpers: (current.helpers ?? 0) + 1 }),
     "-": () => ({ ...current, helpers: Math.max(0, (current.helpers ?? 0) - 1) }),
   };
@@ -1215,6 +1273,7 @@ async function start() {
   sessionCard();
   creature.addEventListener("click", () => {
     if (!drag.clicks || crossing.waiting) return;
+    if (pressedSummary) return summon(); // for no session, even if the summary has gone since
     // Holding it until it spoke is no click, unless an alert is up.
     if (poke.spoke && current.view.stage === "calm" && current.visible) return;
     if (hint()) {

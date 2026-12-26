@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { ago, bellLabel, label, Press, Still, stillWanted, unheard, type Bell, type Status } from "./sessions";
+import { ago, bellLabel, label, Press, SAMPLE, steady, Still, stillWanted, unheard, type Bell, type Status } from "./sessions";
 
 test("time_is_told_in_minutes_and_hours", () => {
   const cases: [number, string][] = [
@@ -47,6 +47,15 @@ test("an_answer_opens_no_card_once_the_pointer_has_left", () => {
   expect(stillWanted(false, true)).toBe(false);
   // An open one is closed by its own timer, and until then it goes on.
   expect(stillWanted(true, true)).toBe(true);
+});
+
+test("the_order_holds_and_new_sessions_come_last", () => {
+  const [a, b, c, d] = SAMPLE;
+  const order = (rows: typeof SAMPLE, before: string[]) => steady(rows, before).map((row) => row.session);
+  expect(order([b, a, c], [])).toEqual(["b", "a", "c"]);
+  expect(order([d, c, b, a], ["a", "b", "c"])).toEqual(["a", "b", "c", "d"]);
+  expect(order([c, a], ["a", "b", "c"])).toEqual(["a", "c"]);
+  expect(steady([{ ...b, bell: "silent" }, a], ["a", "b"])[1].bell).toBe("silent"); // as it is now
 });
 
 test("nothing_is_replaced_during_a_press", () => {

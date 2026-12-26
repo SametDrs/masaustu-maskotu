@@ -149,6 +149,7 @@ Samet istedi (2026-12-26, 0.5.0). Metinler ve sayılar Claude'un önerisi, elle 
 - Aynı replik art arda gelmez.
 - 0.6.0: Ayarlar'da uyanma, vurma, sallama, fırlatma ve iniş için kendi replikler yazılabilir; hazır olanlara eklenir, yerlerine geçmez.
 - 0.6.0: Yerel saate göre gece (00:00-04:59) ve sabah (06:00-09:59) uyanmalarında genel repliklere o saate özgü olanlar da karışır.
+- 0.6.0: En az 5 dakika uzak kalıp dönünce ve hiç haber yoksa 4 saniyelik bir "hoş geldin" der. Uzak kalmanın tanımı "Sen yokken" bölümündedir; kısa kilitte söylemez. Uyanma repliğiyle aynı durumlarda susar, sonradan telafi etmez. Uyarı ya da özetle birlikte çıkmaz. Kendi replik yazılamaz.
 
 ## Daha az rahatsızlık
 Sonraki sürüm, 2. faz. Ayrıntılar Claude'un önerisi, elle denemede kesinleşecek.
@@ -232,7 +233,7 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
 - Ayarlar'da sürüm numarası ve sürümler sayfasını tarayıcıda açan düğme vardır. Yeni sürüm denetimi "Otomatik güncelleme" bölümündedir.
 - Ses düzeyinin yanındaki **Dinle** düğmesi dört sesi sırayla bir kez çalar.
 - Onay, soru, hata ve bitişin ayrı kısa sesleri vardır (0.6.0). Çalma anları, ses düzeyi, mikrofon ve susturma kuralları aynıdır.
-- İstemden bitişe 10 dakikadan uzun süren iş başarıyla bitip uyarısı görününce maskotun çevresinde bir kez kısa konfeti çıkar. Hatada çıkmaz, tıklamayı engellemez. Windows'ta animasyonlar kapalıysa çıkmaz.
+- İstemden bitişe 10 dakikadan uzun süren iş başarıyla bitip uyarısı görününce maskotun çevresinde bir kez kısa konfeti çıkar. Hatada ve zili "yalnızca balon"da olan oturumda çıkmaz, tıklamayı engellemez. Windows'ta animasyonlar kapalıysa çıkmaz.
 
 ## Sevme
 0.4.0. Sayılar elle denemede kesinleşecek.
@@ -254,9 +255,25 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
 - Zil (0.6.0): her satırın sonunda durur, tıkladıkça sırayla değişir: hepsi → yalnızca balon → sessiz → hepsi. Pencereyi açmaz, kartı kapatmaz.
   - Yalnızca balon: o oturumun uyarısı balonda kalır. Maskot ortaya yürümez, ses çıkmaz, video durmaz, sinirlenmez.
   - Sessiz: uyarı çıkmaz, `+1` sayısına girmez, durumu yine izlenir. Cevap bekliyorsa kartta yine cevap bekleyenlerle en üsttedir; satırı kırmızı zeminlidir, zilinin üstü çizilidir.
+  - Kart açıkken satırların sırası değişmez, zil fareyle altından kaçmaz. Yeni oturum en alta eklenir. Kart yeniden açılınca sıra tazelenir.
   - Yalnızca o oturumu etkiler. Zili açık oturumların uyarısı, daha yeni ya da kısa bir iş olsa da, yalnızca balondakinden önce gösterilir.
-  - Uyarı sürerken değişirse hemen geçerli olur; yaratığın o oturum için durdurduğu video devam eder. Yeniden "hepsi" olunca görülmemiş uyarı balondan başlar, görülmüş olan geri gelmez.
+  - Uyarı sürerken değişirse hemen geçerli olur; maskotun o oturum için durdurduğu video devam eder. Yeniden "hepsi" olunca görülmemiş uyarı balondan başlar, görülmüş olan geri gelmez.
   - Seçim yalnızca bellektedir, oturum bitince ya da süreci kapanınca silinir. Süreci kapanan sessiz oturumun bitişi ayrıca haber verilmez.
+
+## Sen yokken
+0.6.0. Samet istedi (2026-12-26). Sayılar ve birlikte çalışma kuralları Claude'un önerisi, elle denemede kesinleşecek.
+
+- Uzak kalmak: 5 dakika klavye ve fare hareketi olmaması ya da ne kadar kısa olursa olsun ekranın kilitlenmesi. Dönüş, bundan sonraki ilk harekettir; kilitliyse ayrıca kilidin açılması gerekir. Yönetici izni penceresi kilit sayılmaz.
+- Dönünce en az iki oturumun görülmemiş haberi (cevap bekliyor, bitti, hata verdi) varsa tek balonda özetlenir: `sbypass 4 dakikadır bekliyor, portfolyo bitti`. Bekleyenler önce gelir. En çok üç oturum adıyla yazılır, kalanı `ve 2 oturum daha` olur; uzun ad kısaltılır.
+- Tek haberde özet yoktur, normal uyarı zaten söyler.
+- Özet ayrı bir uyarı değildir: ekrandaki uyarının balonundaki yazının yerine geçer. Aşamalar, ses, video durdurma ve devam ettirme, kilit ve tam ekran davranışı hiç değişmez. Kendi sesi yoktur.
+- 15 saniye görünür, sonra uyarının kendi yazısı döner. Haberi geçen oturum özetten düşer; ikiden az haber kalınca ya da yeni bir uyarı gelince özet hemen biter.
+- Aynı haberler bir kez özetlenir. En az 2 saniye göründüyse, tıklandıysa ya da kart açıldıysa söylenmiş sayılır. Araya yeni bir haber girerse sonraki dönüşte hepsi yeniden özetlenir.
+- Tıklayınca oturum kartı açılır; maskot ortadaysa kart kapanana kadar orada durur. Pencere öne gelmez, hiçbir oturum görülmüş sayılmaz. `Ctrl+Alt+Y` özete değil, alttaki uyarıya uyar.
+- Sessiz oturumlar özete girmez, yalnızca balonda olanlar girer.
+- Susturulmuşken özet çıkmaz; çıkmışken susturulur ya da kilitlenirse biter. Susturma sırasındaki dönüş sonradan özetlenmez. Mikrofon kullanılırken yalnızca yazı olduğu için çıkar.
+- Deneme ve tanışma balonu uyarı varken olmadığından özetle çakışmaz. Kart açıksa özet yerine kart kalır. Maskot elde ya da havadayken yalnızca yazı değişir.
+- Yalnızca proje adı, durum ve süre kullanılır; hiçbir şey diske ya da günlüğe yazılmaz.
 
 ## Otomatik güncelleme
 0.4.0. Samet istedi (2026-12-26).

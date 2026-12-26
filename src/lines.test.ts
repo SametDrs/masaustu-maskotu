@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { clean, LINES, type Occasion, Shake, Speaker, TIMED, wakeAfter } from "./lines";
+import { BACK, clean, LINES, type Occasion, Shake, Speaker, TIMED, wakeAfter } from "./lines";
 
 const MINUTE = 60_000;
 
@@ -17,6 +17,17 @@ describe("speaker", () => {
           last[occasion] = line;
         }
       }
+    }
+  });
+
+  test("a_return_has_lines_of_its_own", () => {
+    const speaker = new Speaker();
+    let last = "";
+    for (let i = 0; i < 100; i++) {
+      const line = speaker.line("back");
+      expect(BACK).toContain(line);
+      expect(line).not.toBe(last);
+      last = line;
     }
   });
 

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-summarized"
+description = "Enables the summarized command without any pre-configured scope."
+commands.allow = ["summarized"]
+
+[[permission]]
+identifier = "deny-summarized"
+description = "Denies the summarized command without any pre-configured scope."
+commands.deny = ["summarized"]

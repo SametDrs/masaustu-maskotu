@@ -1,5 +1,6 @@
 //! Connects the hook server, the state machine, the video and the overlay window.
 
+use crate::absence::{Absence, Summary, AWAY};
 use crate::agy;
 use crate::event::{Agent, Event, Kind};
 use crate::hotkey::Hotkey;
@@ -347,6 +348,11 @@ pub struct Payload {
     pub hint: Option<&'static str>,
     /// Seconds the turn behind the alert on screen took, if it is done.
     pub worked: Option<u64>,
+    /// What came up while the user was away. The balloon of the alert on screen says this instead,
+    /// and everything else about that alert goes on.
+    pub summary: Option<String>,
+    /// Counts the returns after a long absence without news. The page says hello for each.
+    pub returns: u32,
 }
 
 #[derive(Debug, Default)]
@@ -488,6 +494,9 @@ pub struct Engine<D: Desktop> {
     /// Since when nobody has needed the app.
     deserted: Option<Instant>,
     pub meeting: Meeting,
+    absence: Absence,
+    summary: Summary,
+    returns: u32,
 }
 
 impl<D: Desktop> Engine<D> {
@@ -519,6 +528,9 @@ impl<D: Desktop> Engine<D> {
             needed: false,
             deserted: None,
             meeting: Meeting::default(),
+            absence: Absence::default(),
+            summary: Summary::default(),
+            returns: 0,
             desktop,
             state,
             terminals: HashMap::new(),
@@ -717,6 +729,9 @@ impl<D: Desktop> Engine<D> {
     /// a paused video go on only because time passes.
     pub fn lock(&mut self, on: bool, now: Instant) {
         self.lock = on;
+        if on {
+            self.absence.lock(now);
+        }
         self.follow_lock(now);
     }
 
@@ -1107,6 +1122,31 @@ impl<D: Desktop> Engine<D> {
         self.pauses.list.retain(|p| p.session != session);
     }
 
+    /// The summary was clicked, or the card is open, which tells more.
+    pub fn summarized(&mut self) {
+        self.summary.read();
+    }
+
+    /// Gives the summary of what came up while the user was away, and counts the returns to nothing
+    /// new. `alert`: one is on screen and can lend its balloon. `calm`: there is none, and the
+    /// creature can be seen. What a mute or a lock cuts off is not made up for.
+    fn greet(&mut self, alert: bool, calm: bool, now: Instant) -> Option<String> {
+        let locked = self.locked.is_some();
+        let back = self.absence.tick(self.desktop.idle(), locked, now);
+        if self.muted() || locked {
+            self.summary.end();
+            return None;
+        }
+        let news = self.state.news(now);
+        if let Some(away) = back {
+            self.summary.offer(&news);
+            if news.is_empty() && calm && away >= AWAY {
+                self.returns += 1;
+            }
+        }
+        self.summary.tick(&news, alert, now)
+    }
+
     fn settled_fullscreen(&mut self, now: Instant) -> bool {
         let raw = self.desktop.fullscreen();
         let settled = *self.fullscreen.get_or_insert(raw);
@@ -1183,7 +1223,11 @@ impl<D: Desktop> Engine<D> {
         let clear = self.ready && visible && calm && !self.muted() && self.locked.is_none();
         let hint = self.meeting.tick(self.view.stage != Stage::Calm, clear, now);
         let worked = on_screen.session.as_deref().and_then(|session| self.state.worked(session));
-        let payload = Payload { visible, view: on_screen, helpers, quiet, muted, hint, worked };
+        let alert = self.ready && visible && !calm && !demoing && self.preparing.is_none();
+        let summary = self.greet(alert, clear && hint.is_none(), now);
+        let returns = self.returns;
+        let payload =
+            Payload { visible, view: on_screen, helpers, quiet, muted, hint, worked, summary, returns };
         let news = self.ready && self.preparing.is_none() && self.sent.as_ref() != Some(&payload);
         let payload = news.then(|| {
             self.sent = Some(payload.clone());
@@ -1344,6 +1388,8 @@ enum Message {
     Clicked(String),
     /// The bell of that session was clicked on the card.
     Bell(String),
+    /// The summary was read.
+    Summarized,
     /// The card asks what to show.
     List(Sender<Vec<Row>>),
     /// Whether the app can be updated now.
@@ -1497,6 +1543,12 @@ pub fn clicked(session: String, link: tauri::State<'_, Link>) {
 #[tauri::command]
 pub fn bell(session: String, link: tauri::State<'_, Link>) {
     let _ = link.engine.send(Message::Bell(session));
+}
+
+/// The summary was clicked, or the card is open.
+#[tauri::command]
+pub fn summarized(link: tauri::State<'_, Link>) {
+    let _ = link.engine.send(Message::Summarized);
 }
 
 /// What the card shows; nothing if the engine does not answer.
@@ -1752,6 +1804,10 @@ fn run_engine(overlay: Overlay, tray: Tray, rx: Receiver<Message>, tx: Sender<Me
             }
             Ok(Message::Bell(session)) => {
                 engine.bell(&session, Instant::now());
+                due = Instant::now();
+            }
+            Ok(Message::Summarized) => {
+                engine.summarized();
                 due = Instant::now();
             }
             Ok(Message::List(answer)) => {
@@ -5361,6 +5417,314 @@ mod tests {
             e.tick(t);
             assert_eq!(e.idle(), idle);
         }
+    }
+
+    const PLENTY: Duration = Duration::from_secs(100_000);
+
+    /// Ticks at `second` after `t`, when the last input was at `input`, and gives what the page now
+    /// has.
+    fn at(e: &mut Engine<Fake>, fake: &Fake, t: Instant, second: u64, input: u64) -> Payload {
+        fake.idle.set(Some(Duration::from_secs(second - input)));
+        e.tick(t + Duration::from_secs(second));
+        e.sent.clone().unwrap()
+    }
+
+    /// An engine without sessions, and a user who is there at `t`.
+    fn at_work(t: Instant) -> (Engine<Fake>, Fake) {
+        let (mut e, fake) = engine(&[], t);
+        e.ready();
+        at(&mut e, &fake, t, 0, 0);
+        (e, fake)
+    }
+
+    fn told(e: &mut Engine<Fake>, session: &str, kind: Kind, now: Instant) {
+        let project = format!("p{session}");
+        e.event(Event { project, ..event(session, kind) }, None, now);
+    }
+    const DONE: Kind = Kind::Done { background: false };
+
+    #[test]
+    fn a_return_to_two_pieces_of_news_gets_one_summary() {
+        let t = Instant::now() + PLENTY;
+        let (mut e, fake) = at_work(t);
+        told(&mut e, "a", DONE, t + ms(60_000));
+        told(&mut e, "b", waiting(), t + ms(100_000));
+        for second in 100..340 {
+            assert_eq!(at(&mut e, &fake, t, second, 0).summary, None, "{second}");
+        }
+        let before = e.sent.clone().unwrap();
+        assert_eq!(before.view.stage, Stage::Sulk);
+        // It is up for a while, and nothing but the text of the alert is another.
+        for second in 340..355 {
+            let now = at(&mut e, &fake, t, second, second);
+            assert_eq!(now.summary.as_deref(), Some("pb 4 dakikadır bekliyor, pa bitti"), "{second}");
+            assert_eq!(Payload { summary: None, ..now }, before);
+        }
+        for second in 355..700 {
+            assert_eq!(at(&mut e, &fake, t, second, second), before, "{second}");
+        }
+    }
+
+    #[test]
+    fn a_summary_neither_delays_the_stages_nor_the_video() {
+        let run = |back: bool| {
+            let t = Instant::now() + PLENTY;
+            let (mut e, fake) = at_work(t);
+            told(&mut e, "a", waiting(), t + ms(395_000));
+            told(&mut e, "b", waiting(), t + ms(395_000));
+            let mut summaries = 0;
+            let seen: Vec<_> = (395..450)
+                .map(|second| {
+                    let input = if back && second >= 400 { 400 } else { 0 };
+                    fake.idle.set(Some(Duration::from_secs(second - input)));
+                    let tick = e.tick(t + Duration::from_secs(second));
+                    let sent = e.sent.clone().unwrap();
+                    summaries += u32::from(sent.summary.is_some());
+                    let Payload { mut view, .. } = sent;
+                    view.text.clear();
+                    (tick.video, tick.raise, view)
+                })
+                .collect();
+            (seen, summaries)
+        };
+        // Touched once in the middle of the film, or never.
+        let (back, summaries) = run(true);
+        let (never, none) = run(false);
+        assert_eq!(back, never);
+        assert_eq!((summaries, none), (15, 0));
+        assert!(never.iter().any(|(video, ..)| video == &[Action::PauseVideo]));
+    }
+
+    #[test]
+    fn a_lock_however_short_gets_a_summary_but_no_greeting() {
+        let t = Instant::now() + PLENTY;
+        let (mut e, fake) = at_work(t);
+        e.lock(true, t + ms(1000));
+        told(&mut e, "a", DONE, t + ms(2000));
+        told(&mut e, "b", waiting(), t + ms(3000));
+        assert_eq!(at(&mut e, &fake, t, 5, 4).summary, None); // the password
+        e.lock(false, t + ms(5000));
+        let now = at(&mut e, &fake, t, 6, 4);
+        assert_eq!(now.summary.as_deref(), Some("pb bekliyor, pa bitti"));
+        assert_eq!((now.view.stage, now.returns), (Stage::Bubble, 0));
+        // Nothing to tell.
+        let (mut e, fake) = at_work(t);
+        e.lock(true, t + ms(1000));
+        e.lock(false, t + ms(9000)); // before any tick
+        let now = at(&mut e, &fake, t, 11, 10);
+        assert_eq!((now.summary, now.returns), (None, 0));
+    }
+
+    #[test]
+    fn one_piece_of_news_is_left_to_its_alert() {
+        let t = Instant::now() + PLENTY;
+        for kinds in [vec![DONE], vec![DONE, Kind::Working], vec![DONE, Kind::Interrupted]] {
+            let (mut e, fake) = at_work(t);
+            for (kind, session) in kinds.into_iter().zip(["a", "b"]) {
+                told(&mut e, session, kind, t + ms(60_000));
+            }
+            at(&mut e, &fake, t, 399, 0);
+            let now = at(&mut e, &fake, t, 400, 400);
+            assert_eq!((now.summary, now.returns, now.view.text.as_str()), (None, 0, "pa bitti"));
+        }
+    }
+
+    #[test]
+    fn what_was_settled_meanwhile_is_no_news() {
+        let t = Instant::now() + PLENTY;
+        let (mut e, fake) = at_work(t);
+        for session in ["a", "b", "c"] {
+            told(&mut e, session, waiting(), t + ms(60_000));
+        }
+        told(&mut e, "a", answer(), t + ms(90_000));
+        at(&mut e, &fake, t, 399, 0);
+        let now = at(&mut e, &fake, t, 400, 400);
+        assert_eq!(now.summary.as_deref(), Some("pb 5 dakikadır bekliyor, pc 5 dakikadır bekliyor"));
+        // Nor is there a summary left when less than two are.
+        told(&mut e, "b", answer(), t + ms(401_000));
+        let now = at(&mut e, &fake, t, 401, 401);
+        assert_eq!((now.summary, now.view.session.as_deref()), (None, Some("c")));
+        // All of it settled, it is a return like any other.
+        let (mut e, fake) = at_work(t);
+        told(&mut e, "a", waiting(), t + ms(60_000));
+        told(&mut e, "a", answer(), t + ms(90_000));
+        at(&mut e, &fake, t, 399, 0);
+        let now = at(&mut e, &fake, t, 400, 400);
+        assert_eq!((now.summary, now.returns), (None, 1));
+    }
+
+    #[test]
+    fn the_summary_goes_on_with_what_is_left() {
+        let t = Instant::now() + PLENTY;
+        let (mut e, fake) = at_work(t);
+        for session in ["a", "b", "c", "d", "e"] {
+            told(&mut e, session, DONE, t + ms(60_000));
+        }
+        at(&mut e, &fake, t, 399, 0);
+        let now = at(&mut e, &fake, t, 400, 400);
+        assert_eq!(now.summary.as_deref(), Some("pa bitti, pb bitti, pc bitti ve 2 oturum daha"));
+        e.clicked("a", t + ms(401_000)); // on the alert, before the summary came up
+        let now = at(&mut e, &fake, t, 401, 401);
+        assert_eq!(now.summary.as_deref(), Some("pb bitti, pc bitti, pd bitti ve 1 oturum daha"));
+    }
+
+    #[test]
+    fn a_new_alert_ends_the_summary() {
+        let t = Instant::now() + PLENTY;
+        let (mut e, fake) = at_work(t);
+        told(&mut e, "a", DONE, t + ms(60_000));
+        told(&mut e, "b", DONE, t + ms(60_000));
+        at(&mut e, &fake, t, 399, 0);
+        assert!(at(&mut e, &fake, t, 400, 400).summary.is_some());
+        told(&mut e, "c", Kind::Working, t + ms(401_000));
+        assert!(at(&mut e, &fake, t, 401, 401).summary.is_some()); // no alert
+        told(&mut e, "c", waiting(), t + ms(402_000));
+        let now = at(&mut e, &fake, t, 402, 402);
+        assert_eq!((now.summary, now.view.text.as_str()), (None, "pc: Bash onayı bekliyor (+2)"));
+        assert_eq!(at(&mut e, &fake, t, 403, 403).summary, None);
+    }
+
+    #[test]
+    fn a_mute_keeps_the_summary_to_itself() {
+        let t = Instant::now() + PLENTY;
+        let (mut e, fake) = at_work(t);
+        told(&mut e, "a", DONE, t + ms(60_000));
+        told(&mut e, "b", DONE, t + ms(60_000));
+        e.mute(Some(30 * MINUTE), t + ms(60_000));
+        at(&mut e, &fake, t, 399, 0);
+        let now = at(&mut e, &fake, t, 400, 400);
+        assert_eq!((now.summary, now.returns, now.view.stage), (None, 0, Stage::Calm));
+        // The alerts come back by themselves after it.
+        e.mute(None, t + ms(500_000));
+        assert_eq!(at(&mut e, &fake, t, 500, 500).summary, None);
+        // One that starts now ends it.
+        at(&mut e, &fake, t, 899, 500);
+        assert!(at(&mut e, &fake, t, 900, 900).summary.is_some());
+        e.mute(Some(MINUTE), t + ms(901_000));
+        assert_eq!(at(&mut e, &fake, t, 901, 901).summary, None);
+        // Nor is there a greeting.
+        let (mut e, fake) = at_work(t);
+        e.mute(Some(30 * MINUTE), t);
+        at(&mut e, &fake, t, 399, 0);
+        assert_eq!(at(&mut e, &fake, t, 400, 400).returns, 0);
+    }
+
+    #[test]
+    fn silent_sessions_are_left_out_and_balloons_are_not() {
+        let t = Instant::now() + PLENTY;
+        for (clicks, summary) in [(BALLOON, Some("pb 5 dakikadır bekliyor, pa bitti")), (SILENT, None)] {
+            let (mut e, fake) = at_work(t);
+            told(&mut e, "a", DONE, t + ms(60_000));
+            told(&mut e, "b", waiting(), t + ms(60_000));
+            bell(&mut e, "b", clicks, t + ms(60_000));
+            at(&mut e, &fake, t, 399, 0);
+            assert_eq!(at(&mut e, &fake, t, 400, 400).summary.as_deref(), summary);
+        }
+        // Silence is nothing new either.
+        let (mut e, fake) = at_work(t);
+        told(&mut e, "a", waiting(), t);
+        bell(&mut e, "a", SILENT, t);
+        at(&mut e, &fake, t, 399, 0);
+        assert_eq!(at(&mut e, &fake, t, 400, 400).returns, 1);
+    }
+
+    #[test]
+    fn the_same_news_is_summed_up_once() {
+        let t = Instant::now() + PLENTY;
+        let (mut e, fake) = at_work(t);
+        told(&mut e, "a", DONE, t + ms(60_000));
+        told(&mut e, "b", waiting(), t + ms(60_000));
+        at(&mut e, &fake, t, 399, 0);
+        for second in 400..420 {
+            at(&mut e, &fake, t, second, 400);
+        }
+        // Away again, also behind a lock.
+        assert_eq!(at(&mut e, &fake, t, 1000, 1000).summary, None);
+        e.lock(true, t + ms(1_001_000));
+        e.lock(false, t + ms(1_005_000));
+        assert_eq!(at(&mut e, &fake, t, 1006, 1006).summary, None);
+        told(&mut e, "c", DONE, t + ms(1_100_000));
+        at(&mut e, &fake, t, 1999, 1006);
+        let now = at(&mut e, &fake, t, 2000, 2000);
+        assert_eq!(now.summary.as_deref(), Some("pb 32 dakikadır bekliyor, pa bitti, pc bitti"));
+        // Read on the card.
+        e.summarized();
+        assert_eq!(at(&mut e, &fake, t, 2001, 2001).summary, None);
+        assert_eq!(at(&mut e, &fake, t, 3000, 3000).summary, None);
+    }
+
+    #[test]
+    fn the_summary_marks_nothing_as_seen() {
+        let t = Instant::now() + PLENTY;
+        let (mut e, fake) = at_work(t);
+        told(&mut e, "a", DONE, t + ms(60_000));
+        told(&mut e, "b", waiting(), t + ms(60_000));
+        at(&mut e, &fake, t, 399, 0);
+        let up = at(&mut e, &fake, t, 400, 400);
+        assert!(up.summary.is_some());
+        e.summarized();
+        let after = at(&mut e, &fake, t, 401, 401);
+        assert_eq!(after, Payload { summary: None, ..up });
+        assert!(e.state.alerting("a") && e.state.alerting("b"));
+    }
+
+    #[test]
+    fn a_summary_waits_for_the_screen_of_its_alert() {
+        let t = Instant::now() + PLENTY;
+        let (mut e, fake) = at_work(t);
+        // Both come up with the return itself, and the video is still being looked for.
+        fake.slow.set(true);
+        at(&mut e, &fake, t, 399, 0);
+        told(&mut e, "a", DONE, t + ms(400_000));
+        told(&mut e, "b", DONE, t + ms(400_000));
+        assert_eq!(at(&mut e, &fake, t, 400, 400).view.stage, Stage::Calm);
+        let now = at(&mut e, &fake, t, 401, 401);
+        assert_eq!((now.view.stage, now.summary.as_deref()), (Stage::Bubble, Some("pa bitti, pb bitti")));
+    }
+
+    #[test]
+    fn a_long_absence_without_news_is_greeted_once_if_it_can_be_seen() {
+        let t = Instant::now() + PLENTY;
+        let (mut e, fake) = at_work(t);
+        told(&mut e, "a", Kind::Working, t);
+        at(&mut e, &fake, t, 298, 0);
+        assert_eq!(at(&mut e, &fake, t, 299, 299).returns, 0);
+        at(&mut e, &fake, t, 598, 299);
+        assert_eq!(at(&mut e, &fake, t, 599, 599).returns, 1);
+        assert_eq!(at(&mut e, &fake, t, 600, 600).returns, 1);
+        // Behind a film nobody would see it, and it is not made up for.
+        fake.full.set(true);
+        at(&mut e, &fake, t, 700, 600);
+        at(&mut e, &fake, t, 701, 600);
+        assert_eq!(at(&mut e, &fake, t, 1000, 1000).returns, 1);
+        fake.full.set(false);
+        at(&mut e, &fake, t, 1001, 1001);
+        assert_eq!(at(&mut e, &fake, t, 1002, 1002).returns, 1);
+        // A long lock.
+        e.lock(true, t + ms(1_003_000));
+        at(&mut e, &fake, t, 1400, 1002);
+        e.lock(false, t + ms(1_400_000));
+        assert_eq!(at(&mut e, &fake, t, 1401, 1002).returns, 1); // nobody there yet
+        assert_eq!(at(&mut e, &fake, t, 1402, 1402).returns, 2);
+        // Not over the demo, nor the hint.
+        e.demo(t + ms(1_800_000));
+        assert_eq!(at(&mut e, &fake, t, 1800, 1800).returns, 2);
+        let (mut e, fake) = at_work(t);
+        e.meeting.offer(Lack::Missing);
+        at(&mut e, &fake, t, 399, 0);
+        assert_eq!(at(&mut e, &fake, t, 400, 400).returns, 0);
+    }
+
+    #[test]
+    fn a_question_for_the_rights_of_an_administrator_is_no_absence() {
+        let t = Instant::now() + PLENTY;
+        let (mut e, fake) = at_work(t);
+        told(&mut e, "a", DONE, t);
+        told(&mut e, "b", DONE, t);
+        fake.away.set(true);
+        at(&mut e, &fake, t, 5, 5);
+        fake.away.set(false);
+        assert_eq!(at(&mut e, &fake, t, 6, 6).summary, None);
     }
 
     #[test]

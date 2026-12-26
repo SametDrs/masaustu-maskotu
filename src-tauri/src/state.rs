@@ -166,6 +166,17 @@ pub struct Listed {
     pub bell: Bell,
 }
 
+/// An alert the user has not seen.
+#[derive(Debug, Clone, PartialEq)]
+pub struct News {
+    /// Tells one piece of news from another. The same through all prompts of a wait, and when the
+    /// alert is told anew.
+    pub number: u64,
+    /// Number of the alert that tells it now.
+    pub alert: u64,
+    pub listed: Listed,
+}
+
 enum Phase {
     Idle,
     Working,
@@ -186,6 +197,8 @@ struct Session {
     from: Instant,
     /// Number of the current alert.
     alert: u64,
+    /// Number of the alert that began the current phase.
+    news: u64,
     /// Number of the alert that began the current wait for an answer, or the last such.
     wait: u64,
     /// When that wait began.
@@ -262,6 +275,7 @@ impl Session {
 
     fn enter(&mut self, phase: Phase, now: Instant, alert: u64) {
         self.phase = phase;
+        self.news = alert;
         self.alert_anew(now, alert);
     }
 
@@ -295,6 +309,25 @@ impl Session {
 
     fn lingering(&self) -> bool {
         self.alerting() && self.linger == Linger::On
+    }
+
+    /// The session as a row of the card, and what the rows are sorted by.
+    fn row(&self, id: &str, now: Instant) -> ((u8, Instant, u64), Listed) {
+        let (rank, status, from) = match &self.phase {
+            Phase::Waiting(pending) => {
+                let question = pending.first().is_some_and(|(tool, _)| tool == QUESTION_TOOL);
+                (0, if question { Status::Question } else { Status::Approval }, self.waited)
+            }
+            Phase::Done { .. } => (if self.seen { 3 } else { 1 }, Status::Done, self.since),
+            Phase::Failed => (if self.seen { 3 } else { 1 }, Status::Failed, self.since),
+            Phase::Working => (2, Status::Working, self.started.unwrap_or(self.since)),
+            Phase::Idle => (3, Status::Idle, self.since),
+        };
+        let seconds = (rank == 0 || status == Status::Working)
+            .then(|| now.saturating_duration_since(from).as_secs());
+        let (session, project) = (id.to_owned(), self.project.clone());
+        let row = Listed { session, project, status, seconds, bell: self.bell };
+        ((rank, from, self.alert), row)
     }
 
     /// Whether the alert, if there is one, never gets past its bubble.
@@ -350,6 +383,7 @@ impl State {
             linger: Linger::NotYet,
             from: now,
             alert,
+            news: alert,
             wait: 0,
             waited: now,
             started: None,
@@ -645,34 +679,29 @@ impl State {
     /// Every session: those waiting for an answer first, then the ends nobody has seen, then those
     /// at work, then the rest; the oldest first in each.
     pub fn list(&self, now: Instant) -> Vec<Listed> {
-        let mut rows: Vec<_> = self
-            .sessions
-            .iter()
-            .map(|(id, s)| {
-                let (rank, status, from) = match &s.phase {
-                    Phase::Waiting(pending) => {
-                        let question = pending.first().is_some_and(|(tool, _)| tool == QUESTION_TOOL);
-                        (0, if question { Status::Question } else { Status::Approval }, s.waited)
-                    }
-                    Phase::Done { .. } => (if s.seen { 3 } else { 1 }, Status::Done, s.since),
-                    Phase::Failed => (if s.seen { 3 } else { 1 }, Status::Failed, s.since),
-                    Phase::Working => (2, Status::Working, s.started.unwrap_or(s.since)),
-                    Phase::Idle => (3, Status::Idle, s.since),
-                };
-                let seconds = (rank == 0 || status == Status::Working)
-                    .then(|| now.saturating_duration_since(from).as_secs());
-                let (session, project) = (id.clone(), s.project.clone());
-                let row = Listed { session, project, status, seconds, bell: s.bell };
-                ((rank, from, s.alert), row)
-            })
-            .collect();
+        let mut rows: Vec<_> = self.sessions.iter().map(|(id, s)| s.row(id, now)).collect();
         rows.sort_by(|(a, x), (b, y)| a.cmp(b).then_with(|| x.session.cmp(&y.session)));
         rows.into_iter().map(|(_, row)| row).collect()
     }
 
-    /// Seconds the finished turn of that session took, if it is done and we saw it start.
+    /// Every alert the user has not seen, in the order of the card.
+    pub fn news(&self, now: Instant) -> Vec<News> {
+        let unseen = self.sessions.iter().filter(|(_, s)| s.alerting());
+        let mut news: Vec<_> = unseen
+            .map(|(id, s)| {
+                let (key, listed) = s.row(id, now);
+                (key, News { number: s.news, alert: s.alert, listed })
+            })
+            .collect();
+        news.sort_by_key(|(key, _)| *key);
+        news.into_iter().map(|(_, news)| news).collect()
+    }
+
+    /// Seconds the finished turn of that session took, if it is done and we saw it start. `None` also
+    /// for a session with only its balloon: there is nothing to celebrate then.
     pub fn worked(&self, session: &str) -> Option<u64> {
-        match self.sessions.get(session)?.phase {
+        let session = self.sessions.get(session).filter(|s| s.bell == Bell::All)?;
+        match session.phase {
             Phase::Done { took } => took.map(|took| took.as_secs()),
             _ => None,
         }
@@ -796,6 +825,11 @@ mod tests {
         assert_eq!(s.worked("a"), Some(700));
         // A repeated end changes nothing.
         s.apply(event("a", Kind::Done { background: false }), after(900));
+        assert_eq!(s.worked("a"), Some(700));
+        // Only a balloon, so no confetti.
+        s.bell("a", after(900));
+        assert_eq!(s.worked("a"), None);
+        ring(&mut s, "a", Bell::All, after(900));
         assert_eq!(s.worked("a"), Some(700));
         s.apply(event("a", Kind::Failed), after(901));
         assert_eq!(s.worked("a"), None);
@@ -2314,6 +2348,35 @@ mod tests {
         };
         assert_eq!((rows.len(), &rows[0]), (3, &expected));
         assert!(rows[1..].iter().all(|row| row.bell == Bell::All));
+    }
+
+    #[test]
+    fn news_is_what_nobody_has_seen_and_keeps_its_number() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(event("done", done()), t);
+        s.apply(event("work", Kind::TurnStarted), t);
+        s.apply(event("seen", done()), t);
+        s.seen("seen");
+        s.apply(event("silent", waiting("Bash", json!(1))), t);
+        ring(&mut s, "silent", Bell::Silent, t);
+        s.apply(event("balloon", waiting("Bash", json!(1))), t);
+        ring(&mut s, "balloon", Bell::Balloon, t);
+        s.apply(event("a", waiting("Bash", json!(1))), t + secs(5));
+        let told = |s: &State, now| s.news(now).into_iter().map(|n| (n.listed.session, n.number)).collect::<Vec<_>>();
+        let before = told(&s, t + secs(65));
+        let sessions: Vec<_> = before.iter().map(|(session, _)| session.as_str()).collect();
+        assert_eq!(sessions, ["balloon", "a", "done"]);
+        assert_eq!(s.news(t + secs(65))[1].listed.seconds, Some(60));
+        // Told anew, or with another prompt, it is the same news. Another wait is not.
+        s.restart_alerts(t + secs(70));
+        s.apply(event("a", waiting("Bash", json!(2))), t + secs(71));
+        s.apply(event("a", tool_done("Bash", json!(1))), t + secs(72));
+        assert_eq!(told(&s, t + secs(72)), before);
+        assert!(s.news(t + secs(72)).iter().all(|n| n.alert > n.number));
+        s.apply(event("a", tool_done("Bash", json!(2))), t + secs(73));
+        s.apply(event("a", waiting("Bash", json!(3))), t + secs(74));
+        assert_ne!(told(&s, t + secs(74))[1], before[1]);
     }
 
     #[test]

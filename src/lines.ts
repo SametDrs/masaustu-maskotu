@@ -38,6 +38,15 @@ export const LINES: Record<Occasion, string[]> = {
   ],
 };
 
+/** Said when the user is back after a long time and nothing has come up. Not one of the occasions
+ *  above: the settings offer no lines of one's own for it. */
+export const BACK = [
+  "Hoş geldin! Buralar sakindi",
+  "Döndün! Yerini kimseye vermedim",
+  "Hoş geldin, sen yokken hiçbir şeyi bozmadım",
+  "Neredeydin? Neyse, hoş geldin",
+];
+
 /** Said on waking besides the others, at night (00:00-04:59) and in the morning (06:00-09:59). */
 export const TIMED = {
   night: [
@@ -71,14 +80,14 @@ export function clean(text: string) {
 }
 
 export class Speaker {
-  private last: Partial<Record<Occasion, string>> = {};
+  private last: Partial<Record<Occasion | "back", string>> = {};
 
   constructor(private random = Math.random) {}
 
   /** Never the same one twice in a row on the same occasion. */
-  line(occasion: Occasion, own: string[] = [], hour?: number): string {
+  line(occasion: Occasion | "back", own: string[] = [], hour?: number): string {
     const extra = occasion === "wake" && hour !== undefined ? timed(hour) : [];
-    const all = new Set([...LINES[occasion], ...extra, ...own]);
+    const all = new Set([...(occasion === "back" ? BACK : LINES[occasion]), ...extra, ...own]);
     all.delete(this.last[occasion] ?? "");
     const lines = [...all];
     return (this.last[occasion] = lines[Math.floor(this.random() * lines.length)]);

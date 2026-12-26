@@ -9,6 +9,7 @@
     "allow-cross",
     "allow-clicked",
     "allow-bell",
+    "allow-summarized",
     "allow-sessions",
     "allow-ready",
     "allow-custom-mascot",

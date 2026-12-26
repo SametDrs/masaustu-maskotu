@@ -57,6 +57,13 @@ export const SAMPLE: Row[] = [
  *  `left`: the pointer is gone, so a card that opened now would do so behind its back. */
 export const stillWanted = (open: boolean, left: boolean) => open || !left;
 
+/** The rows in the `order` of the sessions as they were shown before, so that none moves away from
+ *  under the pointer. New ones come last. */
+export function steady(rows: Row[], order: string[]): Row[] {
+  const before = order.flatMap((session) => rows.find((row) => row.session === session) ?? []);
+  return [...before, ...rows.filter((row) => !order.includes(row.session))];
+}
+
 /** Holds back what is to be shown while a button is pressed: one that is replaced meanwhile gets no
  *  click. */
 export class Press<T> {

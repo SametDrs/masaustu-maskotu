@@ -1,5 +1,5 @@
 import "./card.css";
-import { ago, bellLabel, label, Press, unheard, type Bell, type Row } from "./sessions";
+import { ago, bellLabel, label, Press, steady, unheard, type Bell, type Row } from "./sessions";
 
 const picture = (lines: string) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${lines}"/></svg>`;
 const BELL = "M12 3a6 6 0 0 0-6 6v4l-2 4h16l-2-4V9a6 6 0 0 0-6-6zM10 20.5h4";
@@ -30,6 +30,7 @@ export class Card {
   readonly element = document.createElement("div");
   private list = document.createElement("div");
   private drawn = "";
+  private order: string[] = []; // of the sessions, for as long as the card is open
   private press = new Press<Row[]>((rows) => this.draw(rows));
 
   /** `rung`: the bell of a session was clicked. `late`: the card changed by itself, so its place may
@@ -58,7 +59,9 @@ export class Card {
     this.press.show(rows);
   }
 
-  private draw(rows: Row[]) {
+  private draw(listed: Row[]) {
+    const rows = steady(listed, this.order);
+    this.order = rows.map((row) => row.session);
     const texts = rows.map((row) => ({ ...row, seconds: row.seconds === null ? "" : ago(row.seconds) }));
     // Rebuilt only for a change: a hovered row must not blink every second.
     const next = JSON.stringify(texts);
@@ -93,6 +96,7 @@ export class Card {
     this.element.hidden = true;
     this.press.forget();
     this.drawn = "";
+    this.order = [];
     this.list.replaceChildren();
   }
 }

@@ -95,6 +95,21 @@ test("a_new_level_is_drawn_though_nothing_else_changed", () => {
   expect(page.all("bell").map((bell) => bell.title)).toEqual(["Sessiz"]);
 });
 
+test("no_row_moves_while_the_card_is_open", () => {
+  const { made, page } = card([row("a"), row("b"), row("c")]);
+  const projects = () => page.all("project").map((name) => name.textContent);
+  // The bell of `a` was clicked, and the app sorts it elsewhere now.
+  made.show([row("d"), row("b"), row("c"), row("a", { bell: "balloon" })]);
+  expect(projects()).toEqual(["p-a", "p-b", "p-c", "p-d"]);
+  expect(page.all("bell")[0].title).toBe("Yalnızca balon");
+  made.show([row("d"), row("c"), row("a")]);
+  expect(projects()).toEqual(["p-a", "p-c", "p-d"]);
+  // Opened anew, it has the order of the app.
+  made.hide();
+  made.show([row("d"), row("c"), row("a")]);
+  expect(projects()).toEqual(["p-d", "p-c", "p-a"]);
+});
+
 test("a_silent_session_that_waits_is_marked", () => {
   const { page } = card([row("a", { bell: "silent" }), row("b"), row("c", { bell: "silent", status: "working" })]);
   expect(page.all("row").map((line) => line.className)).toEqual(["row unheard", "row", "row"]);

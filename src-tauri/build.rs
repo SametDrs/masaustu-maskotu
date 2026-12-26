@@ -6,6 +6,7 @@ fn main() {
         "cross",
         "clicked",
         "bell",
+        "summarized",
         "sessions",
         "ready",
         "custom_mascot",

@@ -1,3 +1,4 @@
+pub mod absence;
 pub mod agy;
 pub mod app;
 pub mod event;
@@ -31,6 +32,7 @@ pub fn run() {
             app::cross,
             app::clicked,
             app::bell,
+            app::summarized,
             app::sessions,
             panel::ready,
             panel::custom_mascot,

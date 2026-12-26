@@ -27,6 +27,8 @@ Claude Code (deneysel olarak Antigravity de) onay ya da cevap beklediğinde veya
 - Uyarı yokken art arda tıklarsan canı yanar, sürdürürsen kaçar. 4 saniye dokunmazsan sakinleşir.
 - Hızla savurup bırakırsan uçar, yan ekrana da geçebilir; bkz. [Sürükleme ve fırlatma](#sürükleme-ve-fırlatma).
 - Arada konuşur: uyurken 1-3 dakikada bir uyanır; vurulunca, sallanınca ve fırlatılınca da bir şey söyler. Susturulmuşken ya da uyarı varken konuşmaz.
+- Bilgisayardan uzak kalıp (5 dakika hareketsizlik ya da ekran kilidi) dönünce birden çok oturumdan haber varsa tek balonda özetler: `sbypass 4 dakikadır bekliyor, portfolyo bitti`. Özete tıklayınca [oturum kartı](#oturum-kartı) açılır. Uzun süre uzak kaldıysan ve haber yoksa "hoş geldin" der.
+- Onay, soru, hata ve bitişin sesi ayrıdır. 10 dakikadan uzun süren iş başarıyla bitince bir kez konfeti patlar; Windows'ta animasyonlar kapalıysa konfeti yoktur.
 - Fareyi tıklamadan üstünde birkaç kez gezdirirsen gözlerini kapatır, kalp çıkar; canı yanmışsa yatışır.
 - Fareyi üstünde yarım saniye kıpırdatmadan tutarsan [oturum kartı](#oturum-kartı) açılır.
 
@@ -83,7 +85,8 @@ Uygulamayı kaldırmak hook'ları da siler.
 Tepsi simgesinin menüsünden **Ayarlar**'ı aç. Değişiklikler hemen uygulanır.
 
 - **Maskot:** Claude (seçim yapmadıysan bu görünür), Pıtır, Havai ya da kendi eklediğin. **+ Ekle** ile SVG, PNG ya da WebP seçersin (dosya başına en çok 5 MB). Bir görsel yeter; istersen uyku, çalışma, bekleme, bitiş, kızgın ve küs için ayrı görsel verebilirsin. Zıplama, sallanma, `z`, `!` ve tik işaretlerini uygulama ekler.
-- **Ses:** aç, kapat, düzeyini ayarla. **Dinle** uyarı sesini bir kez çalar.
+- **Ses:** aç, kapat, düzeyini ayarla. **Dinle** dört sesi (onay, soru, hata, bitiş) sırayla çalar.
+- **Replikler:** uyanınca, vurunca, sallanınca, fırlatılınca ve yere inince söyleyeceği kendi cümlelerin, her satıra bir tane. Her durum için en çok 20 satır, satır başına 80 karakter. Hazır repliklere eklenir, onların yerine geçmez.
 - **Videoyu durdur:** kapalıysa maskot videoya hiç dokunmaz.
 - **Sabır:** Sakin'de tablodaki süreler iki katına çıkar, Aceleci'de yarıya iner.
 - **Kısayol:** `Ctrl+Alt+Y` maskota tıklamakla aynıdır: uyarıyı susturur, oturumun penceresini öne getirir. Uyarı yokken yeniden basınca 10 dakika içinde geldiğin pencereye, örneğin videoya döner. Türkçe klavyede `AltGr+Y` de aynı işi görür.
@@ -101,13 +104,21 @@ Tepsi simgesinin menüsünden **Ayarlar**'ı aç. Değişiklikler hemen uygulan�
 ## Oturum kartı
 Fareyi maskotun üstünde kıpırdatmadan tutunca açık oturumların listesi çıkar. Her satırda proje, durum ve süre yazar: `portfolyo onay bekliyor 1 dk`, `sbypass çalışıyor 4 dk`. Cevap bekleyenler en üsttedir. Satıra tıklayınca o oturumun penceresi öne gelir; penceresi bulunamayan satır tıklanamaz. Fareyi çekince kart kapanır.
 
+Satırın sonundaki zil yalnızca o oturumun uyarılarını ayarlar. Tıkladıkça değişir:
+
+- **Uyarılar açık:** normal davranış.
+- **Yalnızca balon:** maskot ortaya yürümez, ses çıkmaz, video durmaz.
+- **Sessiz:** hiç uyarmaz. Cevap bekliyorsa kartta kırmızı zeminle görünür.
+
+Seçim oturum kapanınca silinir.
+
 ## Güncelleme
 Uygulama her açılışta GitHub'daki son sürüme bakar. Yenisi varsa arka planda indirir, sakin bir anda sessizce kurup yeniden açılır. Uyarı, susturma, deneme, ilk tanışma balonu, açık oturum kartı ya da ayarlar penceresi varken, video maskot yüzünden dururken, maskot elindeyken ve bıraktıktan sonraki 20 saniyede kurmaz, bekler. Yalnızca bu projenin anahtarıyla imzalanmış paketi kurar. Kurulamayan sürümü 24 saat geçmeden yeniden denemez. İnternet yoksa sessizce geçer. Hook'ların değişmez.
 
 GitHub'a dosya isteğinden başka bir şey gönderilmez. **Ayarlar > Otomatik güncelle** kapalıysa hiç bağlanmaz; ayar dosyası bozuksa ya da okunamıyorsa da bağlanmaz. Beklerken kapatırsan inen paket atılır; yeniden açarsan sonraki açılışta bakar. 0.1.0'da bu özellik yoktur; yeni sürümü bir kez elle kurman gerekir.
 
 ## Susturma
-Tepsi menüsünde **5 dakika sustur** ve **30 dakika sustur**. Bu sürede balon, ses ve video durdurma yoktur. Süre bitince kendiliğinden açılır; **Susturmayı bitir** ile erken de açabilirsin. Hâlâ bekleyen uyarılar balondan başlar.
+Tepsi menüsünde **5 dakika sustur** ve **30 dakika sustur**. Bu sürede balon, ses ve video durdurma yoktur. Süre bitince kendiliğinden açılır; **Susturmayı bitir** ile erken de açabilirsin. Hâlâ bekleyen uyarılar balondan başlar. Tek bir oturumu susturmak için [oturum kartındaki](#oturum-kartı) zili kullan.
 
 ## Sürükleme ve fırlatma
 Maskotu farenin sol tuşuyla tutup istediğin yere bırak. Havada kalmaz: paraşütle, hafif sallanarak tam altındaki görev çubuğuna iner; yeni yeri orası olur ve hatırlanır. Çok alçaktan bırakırsan paraşütsüz düşer. İnerken yeniden tutabilirsin. Sürüklemek tıklama sayılmaz. Esc sürüklemeden vazgeçirir.

@@ -119,6 +119,7 @@ Samet istedi (2026-12-25). Tepsi menüsündeki **Ayarlar** ile açılır, deği�
 - Sabır: Sakin süreleri ikiye katlar, Aceleci yarıya indirir.
 - Konum sıfırlama, Claude hook'larının durumu, kurulması ve kaldırılması.
 - Açılışta okunamayan ayar dosyasının üstüne yazılmaz; o açılıştaki değişiklikler saklanmaz. Bozuk dosyanın üstüne yazılmadan önce `ayarlar.json.bozuk` adıyla kopyası alınır.
+- Kayıtta ve ekran paylaşımında gizle (0.8.0): açıkken maskot ve ayarlar penceresi ekran kaydında, paylaşımda ve ekran görüntüsünde çıkmaz, ekranda görünmeyi sürdürür. Varsayılan kapalı; hemen geçerli olur, yeniden açılışta sürer. Windows ikisinden birini bile reddederse ikisi de gizlenmez, ayar kapalıya döner ve nedeni altında yazar. Dosya seçme penceresi, tepsi menüsü ve bildirimler Windows'undur, gizlenmez.
 - Dene: bütün tavırları yaklaşık 12 saniyede, videoya dokunmadan gösterir. Gerçek uyarı denemeyi keser.
 - Replikler (0.6.0): her durum için bir metin alanı, her satır bir replik. En çok 20 satır, satır başına 80 karakter; fazlası kesilirse yazılır.
 

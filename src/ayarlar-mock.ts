@@ -7,6 +7,7 @@ export function mock(): Api {
     settings: { ...DEFAULTS, home: { x: 0.4, y: 0.5 }, range: { start: 20, end: 80 } },
     own: "Claude",
     shortcut_free: false,
+    capture_refused: false,
     version: "0.0.0",
     added: [{ id: "m-0000000000000001", name: "Uzun adlı bir maskot" }],
   };

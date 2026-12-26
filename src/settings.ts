@@ -23,6 +23,8 @@ export type Settings = {
   linger: boolean;
   /** Whether new versions are looked for and installed. */
   update: boolean;
+  /** Whether recordings and shared screens show neither the creature nor the settings window. */
+  hide_from_capture: boolean;
   /** The user's own phrases, said besides the built-in ones. */
   lines: Record<Occasion, string[]>;
 };
@@ -40,6 +42,7 @@ export const DEFAULTS: Settings = {
   shortcut: true,
   linger: true,
   update: true,
+  hide_from_capture: false,
   lines: { wake: [], hit: [], shake: [], throw: [], land: [] },
 };
 

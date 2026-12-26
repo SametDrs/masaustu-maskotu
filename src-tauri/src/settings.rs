@@ -174,6 +174,8 @@ pub struct Settings {
     pub linger: bool,
     /// Whether new versions are looked for and installed. Without it nothing goes to the internet.
     pub update: bool,
+    /// Whether recordings and shared screens show neither the creature nor the settings window.
+    pub hide_from_capture: bool,
     pub lines: Lines,
     /// The version of the app that last told that nothing is linked. Not for the pages.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -201,6 +203,7 @@ impl Default for Settings {
             shortcut: true,
             linger: true,
             update: true,
+            hide_from_capture: false,
             lines: Lines::default(),
             met: None,
             tried: None,
@@ -231,6 +234,8 @@ impl Settings {
             shortcut: field(&value, "shortcut").unwrap_or(default.shortcut),
             linger: field(&value, "linger").unwrap_or(default.linger),
             update: field(&value, "update").unwrap_or(default.update),
+            hide_from_capture: field(&value, "hide_from_capture")
+                .unwrap_or(default.hide_from_capture),
             lines: Lines::parse(value.get("lines")),
             met: field(&value, "met"),
             tried: field(&value, "tried"),
@@ -556,6 +561,15 @@ mod tests {
     }
 
     #[test]
+    fn hiding_from_captures_is_off_unless_switched_on() {
+        for text in ["{}", r#"{"hide_from_capture": 1}"#, r#"{"hide_from_capture": "true"}"#] {
+            assert_eq!(Settings::parse(text), Settings::default(), "{text}");
+        }
+        assert!(!Settings::default().hide_from_capture);
+        assert!(Settings::parse(r#"{"hide_from_capture": true}"#).hide_from_capture);
+    }
+
+    #[test]
     fn own_lines_are_trimmed_and_limited() {
         let long = "🐢".repeat(81);
         let many: Vec<String> = (0..25).map(|i| i.to_string()).collect();
@@ -607,6 +621,7 @@ mod tests {
             shortcut: false,
             linger: false,
             update: false,
+            hide_from_capture: true,
             lines: Lines { land: vec!["Yine!".into()], ..Lines::default() },
             met: Some("0.0.1".into()),
             tried: Some(Tried { version: "0.0.2".into(), at: 1_800_000_000 }),

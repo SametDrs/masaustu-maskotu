@@ -18,6 +18,7 @@ const volume = element<HTMLInputElement>("volume");
 const pause = element<HTMLInputElement>("pause");
 const linger = element<HTMLInputElement>("linger");
 const shortcut = element<HTMLInputElement>("shortcut");
+const hideFromCapture = element<HTMLInputElement>("hide-from-capture");
 const update = element<HTMLInputElement>("update");
 const reset = element<HTMLButtonElement>("reset");
 const range = element<HTMLInputElement>("range");
@@ -382,10 +383,14 @@ function render(mark: Mark<Occasion>) {
   pause.checked = settings.pause;
   linger.checked = settings.linger;
   shortcut.checked = settings.shortcut;
+  hideFromCapture.checked = settings.hide_from_capture;
   update.checked = settings.update;
   element("shortcut-hint").textContent = settings.shortcut && !panel.shortcut_free
     ? "Ctrl+Alt+Y başka bir programda, çalışmıyor"
     : "Ctrl+Alt+Y uyarıya götürür, sonra geri";
+  element("capture-hint").textContent = panel.capture_refused
+    ? "Windows izin vermedi, maskot kayıtta görünür"
+    : "Maskot ve bu pencere yalnızca senin ekranında görünür";
   for (const input of patience) input.checked = input.value === settings.patience;
   for (const input of helpers) input.checked = Number(input.value) === settings.helpers;
   reset.disabled = settings.home === null;
@@ -415,6 +420,7 @@ function connect() {
   change(pause, () => ({ pause: pause.checked }));
   change(linger, () => ({ linger: linger.checked }));
   change(shortcut, () => ({ shortcut: shortcut.checked }));
+  change(hideFromCapture, () => ({ hide_from_capture: hideFromCapture.checked }));
   change(update, () => ({ update: update.checked }));
   for (const input of patience) change(input, () => ({ patience: input.value as Patience }));
   for (const input of helpers) change(input, () => ({ helpers: Number(input.value) }));

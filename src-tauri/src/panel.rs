@@ -2,6 +2,7 @@
 
 use crate::agy::{self, Part, Status};
 use crate::app::Link;
+use crate::capture::Capture;
 use crate::event::Agent;
 use crate::hotkey::Hotkey;
 use crate::install::{self, Health, Hooks};
@@ -58,6 +59,8 @@ pub struct Panel {
     added: Vec<Added>,
     /// `false` if the shortcut is on but another program has it.
     shortcut_free: bool,
+    /// Windows would not hide the windows from captures.
+    capture_refused: bool,
     /// Of the app.
     version: String,
 }
@@ -74,6 +77,7 @@ pub struct Change {
     shortcut: Option<bool>,
     linger: Option<bool>,
     update: Option<bool>,
+    hide_from_capture: Option<bool>,
     lines: Option<LinesChange>,
     /// The inner `None` turns the range off.
     #[serde(default, deserialize_with = "given")]
@@ -121,14 +125,42 @@ fn build(app: &AppHandle) -> tauri::Result<()> {
         .background_color(background)
         .center()
         .focused(true)
+        // Not before it is known whether recordings may show it.
+        .visible(false)
         .build()?;
+    hide_new(app);
     let app = app.clone();
     window.on_window_event(move |event| {
         if let WindowEvent::Destroyed = event {
             *lock(&app.state()) = Draft::default();
         }
     });
+    window.show()?;
     window.set_focus()
+}
+
+/// Hides a window that is new from captures, if that is wanted. If Windows refuses, none is hidden and
+/// the setting is off.
+pub fn hide_new(app: &AppHandle) {
+    let capture = app.state::<Capture>();
+    let _turn = capture.turn();
+    if !app.state::<Store>().get().hide_from_capture || capture.apply(app, true) != Some(false) {
+        return;
+    }
+    eprintln!("capture: Windows refused to hide the windows");
+    if let Err(error) = change(app, |settings| settings.hide_from_capture = false) {
+        eprintln!("settings: {error}");
+    }
+}
+
+/// What the user is told if the windows did not follow.
+fn check_capture(on: bool, done: Option<bool>) -> Result<(), String> {
+    match (done, on) {
+        (Some(true), _) => Ok(()),
+        (Some(false), true) => Err("Windows gizlemeye izin vermedi. Maskot kayıtta görünür.".into()),
+        (Some(false), false) => Err("Windows gizlemeyi kapatmadı. Maskot kayıtta hâlâ görünmüyor.".into()),
+        (None, _) => Err("Uygulama kapanıyor, ayar değişmedi.".into()),
+    }
 }
 
 /// The settings as both pages see them: with the mascot that is really shown.
@@ -209,6 +241,7 @@ pub fn panel(app: AppHandle, store: State<'_, Store>) -> Panel {
     });
     Panel {
         shortcut_free,
+        capture_refused: app.state::<Capture>().refused(),
         version: version(&app),
         settings: shown(&app, &settings),
         own: mascot::own_name(&app),
@@ -239,11 +272,17 @@ pub fn change_settings(app: AppHandle, to: Change) -> Result<(), String> {
         return Err("Geçersiz hareket alanı.".into());
     }
     check_helpers(to.helpers)?;
+    let capture = app.state::<Capture>();
+    let _turn = to.hide_from_capture.map(|_| capture.turn());
+    if let Some(on) = to.hide_from_capture {
+        check_capture(on, capture.apply(&app, on))?;
+    }
     change(&app, |settings| {
         settings.helpers = to.helpers.unwrap_or(settings.helpers);
         settings.shortcut = to.shortcut.unwrap_or(settings.shortcut);
         settings.linger = to.linger.unwrap_or(settings.linger);
         settings.update = to.update.unwrap_or(settings.update);
+        settings.hide_from_capture = to.hide_from_capture.unwrap_or(settings.hide_from_capture);
         if let Some(lines) = to.lines {
             settings.lines = lines.apply(std::mem::take(&mut settings.lines));
         }
@@ -424,6 +463,16 @@ mod tests {
             assert_eq!(check(text), Ok(()), "{text}");
         }
         assert_eq!(check(r#"{"helpers": 3}"#), Err("Geçersiz yavru sayısı.".into()));
+    }
+
+    #[test]
+    fn only_windows_that_followed_are_a_success() {
+        for on in [true, false] {
+            assert_eq!(check_capture(on, Some(true)), Ok(()));
+            assert!(check_capture(on, None).is_err());
+        }
+        assert!(check_capture(true, Some(false)).unwrap_err().contains("izin vermedi"));
+        assert!(check_capture(false, Some(false)).unwrap_err().contains("kapatmadı"));
     }
 
     #[test]

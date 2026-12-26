@@ -13,13 +13,14 @@ export type Agy = Hooks | "blocked" | "absent";
 /** `main` serves every mood without a picture of its own. */
 export type Slot = Picture | "main";
 /** `own`: the name of the Claude mascot, "Benim" if it is from the user's own folder, null if there is
- *  none. `shortcut_free`: false if the shortcut is on but another program has it. `version`: of the
- *  app. */
+ *  none. `shortcut_free`: false if the shortcut is on but another program has it. `capture_refused`:
+ *  Windows would not hide the windows from captures. `version`: of the app. */
 export type Panel = {
   settings: Settings;
   own: string | null;
   added: { id: string; name: string }[];
   shortcut_free: boolean;
+  capture_refused: boolean;
   version: string;
 };
 

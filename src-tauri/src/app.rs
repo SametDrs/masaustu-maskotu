@@ -2,6 +2,7 @@
 
 use crate::absence::{self, Absence, Summary, AWAY};
 use crate::agy;
+use crate::capture::Capture;
 use crate::event::{Agent, Event, Kind};
 use crate::hotkey::Hotkey;
 use crate::install;
@@ -2336,7 +2337,6 @@ pub fn start(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let home = home_screen(&screens, store.get().screen.as_deref()).ok_or("no primary monitor")?;
     front.place(home, false);
     overlay.set_ignore_cursor_events(true)?;
-    overlay.show()?;
     let tray = tray(app)?;
 
     let (tx, rx) = mpsc::channel();
@@ -2353,6 +2353,10 @@ pub fn start(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let heard = Arc::<Heard>::default();
     app.manage(heard.clone());
     app.manage(Link { engine: tx.clone(), grip: grip.clone(), door: Door::default() });
+    app.manage(Capture::default());
+    // Needs all of the above, and comes before a recording can show it.
+    panel::hide_new(app.handle());
+    overlay.show()?;
     std::thread::spawn(move || follow_cursor(overlay, grip));
     let events = tx.clone();
     std::thread::spawn(move || run_engine(front, tray, rx, events));

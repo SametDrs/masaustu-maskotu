@@ -107,3 +107,7 @@ Samet'in isteğiyle elle denenmeden yayımlandı. Testler ve iki bağımsız inc
 ## 0.8.0: oturum adı (2026-12-26, Claude Code 2.1.358)
 - `session_title` yalnızca `SessionStart` ve `UserPromptSubmit` olaylarında geliyor; adsız oturumda alan hiç yok. `/rename` sonrası yeni ad bir sonraki istemde geliyor.
 - Denenmeyenler: etkileşimli arayüzde elle yazılan `/rename` ve Claude masaüstü.
+
+## 0.8.0: ekran paylaşımında gizlenme (2026-12-26, Tauri 2.13.1)
+- Maskotunkiyle aynı bayraklı pencerede `set_content_protected` GDI, DXGI ve WGC ekran yakalamalarında pencereyi siyah dikdörtgen bırakmadan gizledi; çalışırken açıp kapatmak da işledi. Tauri reddi bildirmiyor, sonuç `GetWindowDisplayAffinity` ile okunmalı.
+- Denenmeyenler: Discord ve OBS'in kendisi, gerçek ekrandaki görünüş.

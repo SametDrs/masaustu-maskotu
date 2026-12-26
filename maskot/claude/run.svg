@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <title>Claude Code</title>
+  <path d="M5.9 8h1.7v3.05H5.9zM16.4 8h1.7v3.05h-1.7z" fill="#000" />
+  <path clip-rule="evenodd"
+        d="M20.998 10.949H24v3.102h-3v3.028h-1.487V20H18v-2.921h-1.487V20H15v-2.921H9V20H7.488v-2.921H6V20H4.487v-2.921H3V14.05H0V10.95h3V5h17.998v5.949zM6 10.949h1.488V8.102H6v2.847zm10.51 0H18V8.102h-1.49v2.847z"
+        fill="#D97757"
+        fill-rule="evenodd" />
+  <rect x="5.6" y="11.8" width="12.8" height="7.4" rx=".6" fill="#a9b4cc" />
+  <rect x="6" y="12.2" width="12" height="6.6" rx=".3" fill="#2a2f3b" />
+  <path d="M6 12.2h12v1.4H6z" fill="#59627a" />
+  <path d="M6.6 12.6h.6v.6h-.6zM7.7 12.6h.6v.6h-.6zM8.8 12.6h.6v.6h-.6z" fill="#d3d9e6" />
+  <path d="M8.4 14.6L10 16.1L8.4 17.6M11.4 17.6h2.8" fill="none" stroke="#d3d9e6" stroke-width=".8" />
+</svg>

@@ -40,7 +40,7 @@ Depo `masaustu-maskotu`; 0.6.0 ve öncesi güncellemeyi eski `masaustu-yaratigi`
 - Sunucunun hook yanıtı her zaman `200` ve `{}` olur; iletici (`relay.rs`, Claude ve agy) hiçbir şey yazdırmaz ve `0` ile çıkar. İzin kararı asla dönme.
 - Sunucu yalnızca `127.0.0.1` dinler. Dışarıya veri gönderme. Tek istisna güncelleme denetimi (`update.rs`): GitHub'dan yalnızca dosya ister, bilgi göndermez; **Otomatik güncelle** kapalıyken hiç bağlanmaz.
 - Yalnızca uygulamanın duraklattığı videoyu devam ettir.
-- Pencere odak çalmaz ve maskot dışında tıklamayı geçirir.
+- Pencere odak çalmaz; maskot, menü, kart ve balon dışında tıklamayı geçirir.
 - Test örneklerine gerçek prompt, kullanıcı adı ya da yol koyma.
 - Commit mesajları kısa ve Türkçe olur.
 

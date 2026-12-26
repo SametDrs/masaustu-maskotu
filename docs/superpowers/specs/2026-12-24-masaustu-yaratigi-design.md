@@ -112,6 +112,7 @@ Samet istedi (2026-12-25). Tepsi menüsündeki **Ayarlar** ile açılır, deği�
 - Konum sıfırlama, Claude hook'larının durumu, kurulması ve kaldırılması.
 - Açılışta okunamayan ayar dosyasının üstüne yazılmaz; o açılıştaki değişiklikler saklanmaz. Bozuk dosyanın üstüne yazılmadan önce `ayarlar.json.bozuk` adıyla kopyası alınır.
 - Dene: bütün tavırları yaklaşık 12 saniyede, videoya dokunmadan gösterir. Gerçek uyarı denemeyi keser.
+- Replikler (0.6.0): her durum için bir metin alanı, her satır bir replik. En çok 20 satır, satır başına 80 karakter; fazlası kesilirse yazılır.
 
 ## Sürükleme
 Samet istedi (2026-12-25). Yaratık sol tuşla tutulup istenen yere bırakılır; yeni yeri orası olur ve hatırlanır.
@@ -145,7 +146,9 @@ Samet istedi (2026-12-26, 0.5.0). Metinler ve sayılar Claude'un önerisi, elle 
 - Uyanma, uyarı, susturma, tanışma balonu, oturum kartı, gizlenme ya da elle tutmayla hemen biter; süre baştan sayılır. Susturulmuşken hiçbir replik çıkmaz, dövme cümleleri de.
 - Fırlatınca hep, inince iki seferde bir konuşur; yavaş bırakınca konuşmaz. Fırlatma repliği uçuş boyunca, en az 2,5 saniye durur; iniş repliği onu bekler.
 - Sallama tutuş başına bir kez konuşturur: 1 saniyede 4 yön değişimi, her biri en az 60 piksel. Sallama ve uzun tutma cümleleri birbirini kesmez; sallanınca konuştuysa o tutuşta uzun tutma cümlesi çıkmaz.
-- Aynı replik art arda gelmez. Ayarı yoktur.
+- Aynı replik art arda gelmez.
+- 0.6.0: Ayarlar'da uyanma, vurma, sallama, fırlatma ve iniş için kendi replikler yazılabilir; hazır olanlara eklenir, yerlerine geçmez.
+- 0.6.0: Yerel saate göre gece (00:00-04:59) ve sabah (06:00-09:59) uyanmalarında genel repliklere o saate özgü olanlar da karışır.
 
 ## Daha az rahatsızlık
 Sonraki sürüm, 2. faz. Ayrıntılar Claude'un önerisi, elle denemede kesinleşecek.

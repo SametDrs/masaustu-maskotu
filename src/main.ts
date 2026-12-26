@@ -9,7 +9,7 @@ import { fliesOn, type Flight, fly, onward, Throw, thrown } from "./flight";
 import { homeOn, Homes } from "./homes";
 import { knock } from "./knock";
 import { latest } from "./latest";
-import { AWAKE_FOR, Shake, Speaker, wakeAfter } from "./lines";
+import { AWAKE_FOR, type Occasion, Shake, Speaker, wakeAfter } from "./lines";
 import { Train } from "./train";
 import { emptyBelow, floats, mascotUrl, pictureFor, type Mood } from "./mascot";
 import {
@@ -62,6 +62,7 @@ const hand = new Throw(); // how fast it goes
 const shake = new Shake();
 const poke = new Poke();
 const speaker = new Speaker();
+const quip = (occasion: Occasion) => speaker.line(occasion, settings.lines[occasion], new Date().getHours());
 const pet = new Pet();
 let petted = false; // eyes closed, hearts rising
 let petTimer: number | undefined;
@@ -563,7 +564,7 @@ function startFall() {
 function startFlight(velocity: Spot) {
   flight = { velocity, age: 0, chute: false };
   creature.classList.add("falling");
-  say(speaker.line("throw"), { flying: true });
+  say(quip("throw"), { flying: true });
 }
 
 /** The monitor it can fly to on that side, from where it is. */
@@ -587,7 +588,7 @@ function soar(from: Flight, dt: number) {
   cutFlight();
   target = place(); // not `retarget`: a poked one has to land, too
   play(["drop"]);
-  if (Math.random() < 0.5) sayNext(speaker.line("land"));
+  if (Math.random() < 0.5) sayNext(quip("land"));
 }
 
 /** Ends a throw where it is, if there is one: its place is right below. */
@@ -728,7 +729,7 @@ function wake() {
   if (!mayWake()) return doze();
   awake = true;
   void showImage().catch(console.error);
-  say(speaker.line("wake"), { time: AWAKE_FOR });
+  say(quip("wake"), { time: AWAKE_FOR });
   wakeTimer = window.setTimeout(() => {
     doze();
     draw();
@@ -924,7 +925,7 @@ function poked(): boolean {
   }
   creature.classList.add("hurt");
   void showImage().catch(console.error);
-  say(before ? hit.phrase : speaker.line("hit"));
+  say(before ? hit.phrase : quip("hit"));
   if (hit.reaction === "flee" || hit.reaction === "turn") {
     if (reducedMotion.matches) {
       // No running: the bubble speaks instead.
@@ -1068,7 +1069,7 @@ function dragging() {
     carry(spot);
     if (shaken) {
       clearTimeout(holdTimer);
-      say(speaker.line("shake"));
+      say(quip("shake"));
     }
   });
   for (const ending of ["pointerup", "pointercancel", "lostpointercapture"]) {

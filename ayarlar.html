@@ -96,6 +96,27 @@
           <button id="releases" type="button">Sürümler sayfası</button>
         </div>
       </div>
+      <div class="card">
+        <details id="lines">
+          <summary>Replikler</summary>
+          <p class="hint">Her satır bir replik; en çok 20 satır, satır başına 80 karakter. Hazır repliklere eklenir.</p>
+          <label for="lines-wake">Uyanınca</label>
+          <textarea id="lines-wake" data-occasion="wake" rows="3" spellcheck="false" aria-describedby="lines-wake-cut"></textarea>
+          <p id="lines-wake-cut" class="hint" role="status"></p>
+          <label for="lines-hit">Vurunca</label>
+          <textarea id="lines-hit" data-occasion="hit" rows="3" spellcheck="false" aria-describedby="lines-hit-cut"></textarea>
+          <p id="lines-hit-cut" class="hint" role="status"></p>
+          <label for="lines-shake">Sallanınca</label>
+          <textarea id="lines-shake" data-occasion="shake" rows="3" spellcheck="false" aria-describedby="lines-shake-cut"></textarea>
+          <p id="lines-shake-cut" class="hint" role="status"></p>
+          <label for="lines-throw">Fırlatılınca</label>
+          <textarea id="lines-throw" data-occasion="throw" rows="3" spellcheck="false" aria-describedby="lines-throw-cut"></textarea>
+          <p id="lines-throw-cut" class="hint" role="status"></p>
+          <label for="lines-land">Yere inince</label>
+          <textarea id="lines-land" data-occasion="land" rows="3" spellcheck="false" aria-describedby="lines-land-cut"></textarea>
+          <p id="lines-land-cut" class="hint" role="status"></p>
+        </details>
+      </div>
       <p id="error" class="error" role="alert"></p>
     </main>
 

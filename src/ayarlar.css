@@ -86,6 +86,12 @@ form { display: grid; }
 [type="text"] { width: 100%; margin-top: 4px; padding: 7px 10px; border: 1px solid var(--edge); border-radius: 10px;
   background: var(--page); color: inherit; font: inherit; }
 details { margin-top: 12px; }
+#lines { margin: 0; }
+#lines summary { font-weight: 600; }
+#lines .hint:empty { display: none; }
+#lines label { display: block; margin-top: 10px; }
+textarea { width: 100%; margin-top: 4px; padding: 7px 10px; border: 1px solid var(--edge); border-radius: 10px;
+  background: var(--page); color: inherit; font: inherit; resize: vertical; user-select: text; }
 summary { width: fit-content; border-radius: 6px; }
 #slots { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 8px; }
 #add-error { margin-top: 10px; }

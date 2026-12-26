@@ -226,7 +226,9 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
 - Açılışta Claude hook'ları yoksa ya da eksikse ve Antigravity bağlı değilse maskot bunu balonla söyler; tıklanınca Ayarlar açılır. Her sürümde bir kez çıkar. Ses, ortaya gelme ve video durdurma yoktur; gerçek uyarı balonun yerini alır.
 - Hiçbir şey kendiliğinden kurulmaz.
 - Ayarlar'da sürüm numarası ve sürümler sayfasını tarayıcıda açan düğme vardır. Yeni sürüm denetimi "Otomatik güncelleme" bölümündedir.
-- Ses düzeyinin yanındaki düğme sesi bir kez çalar.
+- Ses düzeyinin yanındaki **Dinle** düğmesi dört sesi sırayla bir kez çalar.
+- Onay, soru, hata ve bitişin ayrı kısa sesleri vardır (0.6.0). Çalma anları, ses düzeyi, mikrofon ve susturma kuralları aynıdır.
+- İstemden bitişe 10 dakikadan uzun süren iş başarıyla bitip uyarısı görününce maskotun çevresinde bir kez kısa konfeti çıkar. Hatada çıkmaz, tıklamayı engellemez. Windows'ta animasyonlar kapalıysa çıkmaz.
 
 ## Sevme
 0.4.0. Sayılar elle denemede kesinleşecek.

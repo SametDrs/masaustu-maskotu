@@ -96,6 +96,12 @@ body.crossing { opacity: 0; }
   box-shadow: 0 0 0 2px #fff, 0 4px 14px rgb(0 0 0 / 0.35); font: 600 15px/1.35 "Segoe UI", sans-serif;
   overflow-wrap: anywhere; pointer-events: none; }
 
+/* Above the mascot, never clicked. */
+.confetti { position: absolute; width: 0; height: 0; z-index: 2; pointer-events: none; }
+.confetti i { position: absolute; width: 7px; height: 11px; animation: confetti 1.4s ease-out forwards; }
+@keyframes confetti { 60% { opacity: 1; transform: translate(var(--x), var(--y)) rotate(300deg); }
+  to { opacity: 0; transform: translate(var(--x), calc(var(--y) + 40px)) rotate(480deg); } }
+
 @keyframes pop { from { transform: scale(0); } 70% { transform: scale(1.2); } }
 @keyframes leave { 40% { transform: translateY(-50%); opacity: 1; } to { transform: translateY(-20%) scale(0.6); opacity: 0; } }
 @keyframes breathe { 50% { transform: scale(1.03, 0.95); } }

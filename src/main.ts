@@ -7,7 +7,8 @@ import { type Arrival, Crossing, LATE, PATIENCE } from "./crossing";
 import { Drag, POKE_SLOP } from "./drag";
 import { fliesOn, type Flight, fly, onward, Throw, thrown } from "./flight";
 import { homeOn, Homes } from "./homes";
-import { knock } from "./knock";
+import { burst, Celebration } from "./confetti";
+import { kindOf, knock } from "./knock";
 import { latest } from "./latest";
 import { AWAKE_FOR, type Occasion, Shake, Speaker, wakeAfter } from "./lines";
 import { Train } from "./train";
@@ -27,7 +28,7 @@ import {
 } from "./surroundings";
 
 type View = { agent: "claude" | "agy"; mood: Mood; stage: Stage; text: string; question: boolean; session: string | null; alert: number };
-type Payload = { view: View; visible: boolean; helpers?: number; quiet?: boolean; muted?: boolean; hint?: string | null };
+type Payload = { view: View; visible: boolean; helpers?: number; quiet?: boolean; muted?: boolean; hint?: string | null; worked?: number | null };
 
 const element = (id: string) => document.getElementById(id)!;
 const creature = element("creature");
@@ -361,13 +362,15 @@ function company() {
   });
 }
 
+const celebration = new Celebration();
+
 /** Knocks, unless it is to be quiet. */
 function sound() {
   const level = loudness(settings.sound, settings.volume, current.quiet);
   if (!level) return;
   audio ??= new AudioContext();
   void audio.resume();
-  knock(audio, level);
+  knock(audio, level, audio.destination, kindOf(current.view));
 }
 
 function rest() {
@@ -1157,6 +1160,9 @@ function show(payload: Payload) {
   else swapFace();
   retarget();
   draw(); // a poked or held creature is not drawn by that
+  if (celebration.due(view, payload.visible, payload.worked) && !reducedMotion.matches) {
+    burst({ x: pose.x, y: pose.y - pose.size / 2 }, pose.size);
+  }
 }
 
 /** Browser only: keys 1-9, 0, s, f, q, a, m and h stand in for the backend; + and - change the number

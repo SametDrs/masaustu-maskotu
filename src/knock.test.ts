@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { knock, sample } from "./knock";
+import { knock, KINDS, kindOf, sample } from "./knock";
 
 /** Records what is connected to the speakers. */
 function fake() {
@@ -9,6 +9,7 @@ function fake() {
   const levels: number[] = [];
   let made = 0;
   let resumed = 0;
+  const pitches: number[] = [];
   const param = (set = (_: number) => {}) => ({ setValueAtTime: set, exponentialRampToValueAtTime: () => {} });
   const node = (more: object) => {
     const self = {
@@ -22,11 +23,11 @@ function fake() {
     currentTime: 10,
     destination: speakers,
     resume: async () => void resumed++,
-    createOscillator: () => node({ frequency: param(), start: (at: number) => starts.push(at), stop: () => {} }),
+    createOscillator: () => node({ frequency: param((pitch) => pitches.push(pitch)), start: (at: number) => starts.push(at), stop: () => {} }),
     createGain: () => node({ gain: param((level) => levels.push(level)) }),
   };
   const make = () => (made++, audio as unknown as AudioContext);
-  return { make, heard, starts, levels, counts: () => ({ made, resumed }) };
+  return { make, heard, starts, levels, pitches, counts: () => ({ made, resumed }) };
 }
 
 test("it_knocks_twice_at_the_level", () => {
@@ -45,7 +46,7 @@ test("clicks_on_the_button_do_not_stack_up", async () => {
   expect(counts()).toEqual({ made: 1, resumed: 1 });
   await Promise.all([first, listen(0.4), listen(0.4)]);
   expect(counts()).toEqual({ made: 1, resumed: 3 });
-  expect(starts.length).toBe(6);
+  expect(starts.length).toBe(24);
   expect(heard.size).toBe(1);
 });
 
@@ -54,6 +55,32 @@ test("at_volume_zero_it_only_stops", async () => {
   const listen = sample(make);
   await listen(0.4);
   await listen(0);
-  expect(starts.length).toBe(2);
+  expect(starts.length).toBe(8);
   expect(heard.size).toBe(0);
+});
+
+test("each_alert_has_its_own_sound_at_the_same_level", () => {
+  const sounds = KINDS.map((kind) => {
+    const { make, starts, levels, pitches } = fake();
+    knock(make(), 0.4, undefined, kind);
+    expect(starts).toEqual([10, 10.25]);
+    expect(levels).toEqual([0.4, 0.4]);
+    return pitches.join();
+  });
+  expect(new Set(sounds).size).toBe(4);
+});
+
+test("the_sound_follows_the_alert", () => {
+  expect(kindOf({ mood: "wait", question: false })).toBe("approval");
+  expect(kindOf({ mood: "wait", question: true })).toBe("question");
+  expect(kindOf({ mood: "failed", question: false })).toBe("error");
+  expect(kindOf({ mood: "done", question: false })).toBe("finished");
+});
+
+test("the_button_plays_all_four_one_after_the_other", async () => {
+  const { make, starts } = fake();
+  await sample(make)(0.4);
+  expect(starts.length).toBe(8);
+  expect(starts).toEqual([...starts].sort((a, b) => a - b));
+  expect(new Set(starts).size).toBe(8);
 });

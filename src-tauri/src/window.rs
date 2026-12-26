@@ -212,11 +212,21 @@ unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> BOOL {
     true.into()
 }
 
-fn processes() -> windows::core::Result<Vec<Process>> {
-    let mut windows: HashMap<u32, Vec<isize>> = HashMap::new();
+/// The main windows of every process, topmost first.
+fn main_windows() -> windows::core::Result<HashMap<u32, Vec<isize>>> {
+    let mut windows = HashMap::new();
     // SAFETY: the callback only uses the pointer while `EnumWindows` runs.
-    unsafe { EnumWindows(Some(collect), LPARAM(&mut windows as *mut _ as isize))? };
+    unsafe { EnumWindows(Some(collect), LPARAM(&raw mut windows as isize))? };
+    Ok(windows)
+}
 
+/// The main windows of the process, topmost first.
+pub fn windows_of(pid: u32) -> Vec<isize> {
+    main_windows().ok().and_then(|mut windows| windows.remove(&pid)).unwrap_or_default()
+}
+
+fn processes() -> windows::core::Result<Vec<Process>> {
+    let mut windows = main_windows()?;
     let mut list = Vec::new();
     // SAFETY: `entry` has its size set, and the snapshot is closed once.
     unsafe {
@@ -297,6 +307,16 @@ fn program_of(pid: u32) -> Option<String> {
         read.ok()?;
     }
     Some(String::from_utf16_lossy(&path[..length as usize]))
+}
+
+/// The file name of the program, if Windows says it.
+pub fn exe(pid: u32) -> Option<String> {
+    program_of(pid)?.rsplit('\\').next().map(str::to_owned)
+}
+
+/// The process of the window, 0 if it is closed.
+pub fn owner(hwnd: isize) -> u32 {
+    pid_of(handle(hwnd))
 }
 
 /// Whether the lock screen is in front.

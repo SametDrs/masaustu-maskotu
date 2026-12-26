@@ -139,13 +139,17 @@ fn text(news: &[&News]) -> String {
     named.join(", ") + &more
 }
 
+/// The name of a project, cut to fit a balloon.
+pub fn short(project: &str) -> String {
+    match project.chars().count() {
+        ..=NAME_CHARS => project.to_owned(),
+        _ => project.chars().take(NAME_CHARS - 1).chain(['…']).collect(),
+    }
+}
+
 fn piece(news: &News) -> String {
     let row = &news.listed;
-    let name = match row.project.chars().count() {
-        0 => "Bir oturum".to_owned(),
-        1..=NAME_CHARS => row.project.clone(),
-        _ => row.project.chars().take(NAME_CHARS - 1).chain(['…']).collect(),
-    };
+    let name = if row.project.is_empty() { "Bir oturum".to_owned() } else { short(&row.project) };
     let minutes = row.seconds.unwrap_or_default() / 60;
     match row.status {
         Status::Done => format!("{name} bitti"),

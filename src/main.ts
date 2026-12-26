@@ -57,6 +57,9 @@ let strollX: number | undefined;
 let strolling = false;
 let strollTimer: number | undefined;
 let pacing: Side | undefined;
+/** How long it says which tab to look for: the user looks at the window first. */
+const LOOK_FOR = 5000;
+
 const drag = new Drag();
 const hand = new Throw(); // how fast it goes
 const shake = new Shake();
@@ -1302,6 +1305,9 @@ async function start() {
     await listen<Settings>("settings", (event) => applySettings(event.payload));
     // The button is up, or Esc was pressed, and this page may not know.
     await listen<boolean>("let-go", (event) => letGo(!event.payload));
+    await listen<string>("look", (event) => {
+      queue = queue.then(() => say(event.payload, { time: LOOK_FOR })).catch(console.error);
+    });
     await listen("screen", () => (queue = queue.then(() => lookout.changed())));
     // The cursor left the creature and the card; the window no longer hears of it.
     await listen("left", () => {

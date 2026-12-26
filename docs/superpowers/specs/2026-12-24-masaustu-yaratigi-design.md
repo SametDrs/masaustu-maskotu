@@ -256,6 +256,10 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
   - Biten oturumun satırı kart kapanana kadar yerinde soluk durur, "kapandı" yazar, zili yoktur ve tıklanamaz.
   - Kart yeniden açılınca sıra tazelenir, kapanan oturumlar kalkar.
 - Kart yalnızca açıkken bilgi ister; hiçbir şey diske yazılmaz.
+- Doğru sekme (0.7.0): satıra, uyarıya ya da maskota tıklayınca ve `Ctrl+Alt+Y`'de oturumun yalnızca penceresi değil, sekmesi de açılır. Kendiliğinden asla olmaz. Terminal, oturumu başlatan süreçlerden ve pencerenin sahibinden anlaşılır; emin olunamazsa hiçbir sekmeye dokunulmaz.
+  - Windows Terminal: sekmelerin hangi sürece ait olduğu dışarıdan görünmez. Aynı programın kısa ömürlü yardımcısı (`--sekme`) oturumun konsoluna bir anlığına eşsiz bir başlık verir, o başlığı gösteren tek sekmeyi seçer. Eski başlık her durumda, seçimden önce geri konur; oturum bu arada yeni başlık koyduysa ona dokunulmaz. Birden çok pencere varsa öne getirmek için sonucu bekler, yoksa pencere hemen gelir.
+  - Warp: iletici, Warp'ın oturuma verdiği `WARP_FOCUS_URL` adresini yerel sunucuya iletir. Yalnızca `warp://session/` ve 32 onaltılık haneden oluşan adres kabul edilir, yalnızca bellekte durur, günlüğe yazılmaz. Belgelenmemiş bir özelliktir; Warp kaldırırsa pencere yine öne gelir. agy oturumlarında bu adres iletilmez.
+  - Sekme seçilemezse (VS Code gibi terminaller, bölünmüş ya da adı elle değiştirilmiş sekme, yönetici olarak açılmış terminal) pencere yine öne gelir, sakin maskot 5 saniye balonda `sbypass sekmesine bak` der. Uyarı varken, susturulmuşken ya da maskot gizliyken demez. Sekmesiz pencerede de demez: klasik konsol, Claude masaüstü.
 - Zil (0.6.0): her satırın sonunda durur, tıkladıkça sırayla değişir: hepsi → yalnızca balon → sessiz → hepsi. Pencereyi açmaz, kartı kapatmaz.
   - Yalnızca balon: o oturumun uyarısı balonda kalır. Maskot ortaya yürümez, ses çıkmaz, video durmaz, sinirlenmez.
   - Sessiz: uyarı çıkmaz, `+1` sayısına girmez, durumu yine izlenir. Cevap bekliyorsa kartta yine cevap bekleyenlerle en üsttedir; satırı kırmızı zeminlidir, zilinin üstü çizilidir.

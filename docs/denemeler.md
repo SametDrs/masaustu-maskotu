@@ -103,3 +103,7 @@ Samet'in isteğiyle elle denenmeden yayımlandı. Testler ve iki bağımsız inc
 - Geliştirme derlemesinde, ajanın kendi Windows Terminal penceresinde: aynı adlı 4 sekmeden doğrusu her seferinde seçildi (95-138 ms), geç başlayan yardımcı sekme adını bozmadı. Son dört düzeltmeden sonra yeniden denenmedi.
 - `claude -p` 2.1.358 ile: araç hook'unun eşleştiricisi Bash, Read, Edit ve MCP aracında çalıştı, `AskUserQuestion`'da çalışmadı; auto mode'un reddettiği araçta `PermissionDenied` geldi.
 - Denenmeyenler: Warp'ta sekme açma, gerçek tıklamalar ve balon, pozların ve süren aracın ekrandaki hâli, eski kurulumda **Yeniden kur**, hook'lu ve hook'suz hız farkı.
+
+## 0.8.0: oturum adı (2026-12-26, Claude Code 2.1.358)
+- `session_title` yalnızca `SessionStart` ve `UserPromptSubmit` olaylarında geliyor; adsız oturumda alan hiç yok. `/rename` sonrası yeni ad bir sonraki istemde geliyor.
+- Denenmeyenler: etkileşimli arayüzde elle yazılan `/rename` ve Claude masaüstü.

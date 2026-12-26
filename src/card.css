@@ -29,6 +29,10 @@
 #card .dot.failed { background: #8a1f4d; }
 #card .dot.working { background: #2f6fd8; }
 #card .project { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* `parent/project · title 2` */
+#card .parts { display: flex; white-space: pre; }
+#card .part { overflow: hidden; min-width: 0; text-overflow: ellipsis; }
+#card .number { flex: none; }
 #card .status, #card .time { white-space: nowrap; }
 /* The name of a tool can be long. */
 #card .status { overflow: hidden; max-width: 140px; text-overflow: ellipsis; }

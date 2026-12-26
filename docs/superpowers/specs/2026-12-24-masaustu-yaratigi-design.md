@@ -23,7 +23,7 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 - Öndeki pencere tam ekransa maskot çalışırken, boştayken ve uyarı görüldükten sonra gizlenir. Onay, soru, hata ya da bitiş uyarısı varsa görünür: alt kenardan yürüyerek girer, uyarı bitince aynı yoldan çıkar.
 - Maskota tıklamak dürtmeyi susturur ve oturumun penceresini öne getirir.
 - Uyarı 3 dakika ertelenebilir (0.8.0), bkz. "Daha az rahatsızlık".
-- Birden çok oturumda onay bekleyen öne geçer; balonda proje adı ve onay isteyen araç yazar: `sbypass: Bash onayı bekliyor (+1)`. `+1`, uyarısı görülmemiş diğer oturumların sayısıdır. Komut metni gösterilmez.
+- Birden çok oturumda onay bekleyen öne geçer; balonda proje adı ve onay isteyen araç yazar: `sbypass: Bash onayı bekliyor (+1)`. `+1`, uyarısı görülmemiş diğer oturumların sayısıdır. Komut metni gösterilmez. Aynı projede birkaç oturum varsa ad "Oturum kartı" bölümündeki gibi ayırt edilir.
 - Onayda `!`, soruda `?` işareti çıkar.
 
 ## Ortaya yürüme animasyonu
@@ -268,6 +268,14 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
 
 - Fare maskotun üstünde yaklaşık yarım saniye kıpırdamadan durunca açılır. Gezdirmek sevme sayılır, kartı açmaz.
 - Her satırda proje, durum ve süre yazar: `sbypass çalışıyor 4 dk`, `portfolyo onay bekliyor 1 dk`, `adisyon bitti`. Komut, araç içeriği ve yol gösterilmez.
+- Oturumun adı (0.8.0): kart, balon, "sen yokken" özeti ve "sekmesine bak" ipucu aynı adı kullanır. agy oturumlarında ad yoktur, gerisi aynıdır.
+  - `/rename` ile ad verilmişse `portfolyo · Ödeme sayfası` yazar. Ad en çok 40 karakterdir, kontrol karakterleri boşluk olur. Yeni ad sonraki istemde görünür.
+  - Aynı adlı projeler farklı klasörlerdeyse `iş/portfolyo` yazar. Büyük küçük harf ve `/` ile `\` farkı önemsizdir. Üst klasör yoksa (sürücü kökü) ya da adı kullanıcı klasörünün adıysa yazılmaz, numara kullanılır. Üst klasörlerin adı da aynıysa ikisi aynı klasör sayılır.
+  - Aynı klasörde birden çok oturum varsa `portfolyo 1`, `portfolyo 2` yazar. Tek oturum yalnızca `portfolyo` olur. Numara oturum başlayınca verilir, bitene kadar değişmez: 1 kapanınca 2 yine `portfolyo 2` kalır, yeni oturum boştaki en küçük numarayı alır. Oturum başka klasöre geçerse orada ayrı numara alır, dönünce eskisini kullanır.
+  - Aynı projede aynı ad iki oturuma verilmişse onlar da üst klasör ya da numarayla ayrılır.
+  - Kullanıcı klasörünün kendisinde açılan oturum `Kullanıcı klasörü` diye görünür; klasörün adı hiç yazılmaz.
+  - Uzun ad kartta ve özette kısalır, numara kısalmaz.
+  - Oturum adı ve numara yalnızca bellektedir, günlüğe yazılmaz.
 - Sıra: cevap bekleyenler, görülmemiş biten ya da hata verenler, çalışanlar, kalanlar. Oturum yoksa "Açık oturum yok" yazar.
 - Satıra tıklayınca o oturumun penceresi öne gelir ve uyarısı görülmüş sayılır. Penceresi bulunamayan satır tıklanamaz.
 - Yalnızca sakinken ve balon varken açılır; sürüklerken, dövülürken, sevilirken, inerken ve maskot ortadayken açılmaz. Fare karttan ve maskottan ayrılınca kapanır. Kart açıkken maskot gezinmez.
@@ -301,7 +309,7 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
 - Sessiz oturumlar özete girmez, yalnızca balonda olanlar girer. Ertelenen uyarı da girer; ama özet başka bir uyarının balonunda görünür, ekranda uyarı yoksa çıkmaz.
 - Susturulmuşken özet çıkmaz; çıkmışken susturulur ya da kilitlenirse biter. Susturma sırasındaki dönüş sonradan özetlenmez. Mikrofon kullanılırken yalnızca yazı olduğu için çıkar.
 - Deneme ve tanışma balonu uyarı varken olmadığından özetle çakışmaz. Kart açıksa özet yerine kart kalır. Maskot elde ya da havadayken yalnızca yazı değişir.
-- Yalnızca proje adı, durum ve süre kullanılır; hiçbir şey diske ya da günlüğe yazılmaz.
+- Yalnızca oturumun kartta görünen adı, durum ve süre kullanılır; hiçbir şey diske ya da günlüğe yazılmaz.
 
 ## Otomatik güncelleme
 0.4.0. Samet istedi (2026-12-26).

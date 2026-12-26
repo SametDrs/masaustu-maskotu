@@ -168,6 +168,7 @@ impl Bell {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Listed {
     pub session: String,
+    /// The name of the session, as `State::name` makes it.
     pub project: String,
     pub status: Status,
     /// How long it has been waiting or working; `None` for the rest.
@@ -220,9 +221,17 @@ impl Phase {
     }
 }
 
+/// What tells one folder from another: the names of the project and its parent, in lower case.
+type Folder = (String, String);
+
 struct Session {
     agent: Agent,
     project: String,
+    parent: String,
+    /// The name the user gave it, if any. Like all of this only in memory.
+    title: String,
+    /// Its number in every folder it has been in, all kept until it ends.
+    numbers: HashMap<Folder, u32>,
     phase: Phase,
     /// When the current alert started.
     since: Instant,
@@ -262,6 +271,10 @@ struct Session {
 }
 
 impl Session {
+    fn folder(&self) -> Folder {
+        (self.project.to_lowercase(), self.parent.to_lowercase())
+    }
+
     /// Whether agy waits for an approval. Like its status line, that names no tool.
     fn awaits_approval(&self) -> bool {
         let Phase::Waiting(pending) = &self.phase else { return false };
@@ -364,8 +377,8 @@ impl Session {
         self.alerting() && self.linger == Linger::On
     }
 
-    /// The session as a row of the card, and what the rows are sorted by.
-    fn row(&self, id: &str, now: Instant) -> ((u8, Instant, u64), Listed) {
+    /// The session as a row of the card, and what the rows are sorted by. `name`: from `State::name`.
+    fn row(&self, id: &str, name: String, now: Instant) -> ((u8, Instant, u64), Listed) {
         let (rank, status, from) = match &self.phase {
             Phase::Waiting(pending) => {
                 let question = pending.first().is_some_and(|(tool, _)| tool == QUESTION_TOOL);
@@ -378,8 +391,7 @@ impl Session {
         };
         let seconds = (rank == 0 || status == Status::Working)
             .then(|| now.saturating_duration_since(from).as_secs());
-        let (session, project) = (id.to_owned(), self.project.clone());
-        let row = Listed { session, project, status, seconds, bell: self.bell };
+        let row = Listed { session: id.to_owned(), project: name, status, seconds, bell: self.bell };
         ((rank, from, self.alert), row)
     }
 
@@ -413,7 +425,11 @@ impl State {
             self.remove(&e.session);
             return;
         }
+        // Never creates a session. The first prompt of one tells its title too.
         if e.kind == Kind::Opened {
+            if let (Some(session), Some(title)) = (self.sessions.get_mut(&e.session), e.title) {
+                session.title = title;
+            }
             return;
         }
         // Never creates a session: an end says nothing about one we do not know.
@@ -444,9 +460,13 @@ impl State {
         self.events += 1;
         let alert = self.events;
         let bell = self.bells.remove(&e.session).unwrap_or(Bell::All);
+        let id = e.session.clone();
         let session = self.sessions.entry(e.session).or_insert_with(|| Session {
             agent: e.agent,
             project: String::new(),
+            parent: String::new(),
+            title: String::new(),
+            numbers: HashMap::new(),
             phase: Phase::Idle,
             since: now,
             linger: Linger::NotYet,
@@ -469,7 +489,10 @@ impl State {
         });
         // Not every event names its folder.
         if !e.project.is_empty() {
-            session.project = e.project;
+            (session.project, session.parent) = (e.project, e.parent);
+        }
+        if let Some(title) = e.title {
+            session.title = title;
         }
         if !matches!(e.kind, Kind::Approval { .. }) {
             session.hooked(now);
@@ -579,6 +602,47 @@ impl State {
             }
             Kind::Closed | Kind::Opened | Kind::AgentStopped { .. } | Kind::Tool { .. } => {}
         }
+        self.number(&id);
+    }
+
+    /// Gives the session the lowest free number of its folder, unless it has one there.
+    fn number(&mut self, id: &str) {
+        let Some(folder) = self.sessions.get(id).map(Session::folder) else { return };
+        let taken: Vec<_> = self.sessions.values().filter_map(|s| s.numbers.get(&folder)).copied().collect();
+        let free = (1..).find(|number| !taken.contains(number)).unwrap_or(u32::MAX);
+        if let Some(session) = self.sessions.get_mut(id) {
+            session.numbers.entry(folder).or_insert(free);
+        }
+    }
+
+    /// The name of the session wherever the user sees it: `project`, with the title if it has one.
+    /// Others with the same are told apart by the parent folder, and in the same folder by number.
+    /// Empty if its folder is not known.
+    fn name(&self, id: &str, s: &Session) -> String {
+        let (folder, title) = (s.folder(), s.title.to_lowercase());
+        let (mut near, mut far) = (false, false);
+        for (_, other) in self.sessions.iter().filter(|(other, _)| *other != id) {
+            let place = other.folder();
+            if place.0 == folder.0 && (title.is_empty() || other.title.to_lowercase() == title) {
+                near |= place == folder;
+                far |= place != folder;
+            }
+        }
+        let number = s.numbers.get(&folder).copied().unwrap_or(1);
+        let above = far && !s.parent.is_empty();
+        let mut name = if above { format!("{}/{}", s.parent, s.project) } else { s.project.clone() };
+        if !title.is_empty() {
+            if !name.is_empty() {
+                name.push_str(" · ");
+            }
+            name.push_str(&s.title);
+        }
+        // The one that is left of several keeps its number, but a first one alone needs none.
+        let numbered = near || far && !above || title.is_empty() && number > 1;
+        if numbered && !name.is_empty() {
+            name.push_str(&format!(" {number}"));
+        }
+        name
     }
 
     /// The user has looked at this session: stop nudging for its current alert.
@@ -827,7 +891,7 @@ impl State {
     /// Every session: those waiting for an answer first, then the ends nobody has seen, then those
     /// at work, then the rest; the oldest first in each.
     pub fn list(&self, now: Instant) -> Vec<Listed> {
-        let mut rows: Vec<_> = self.sessions.iter().map(|(id, s)| s.row(id, now)).collect();
+        let mut rows: Vec<_> = self.sessions.iter().map(|(id, s)| s.row(id, self.name(id, s), now)).collect();
         rows.sort_by(|(a, x), (b, y)| a.cmp(b).then_with(|| x.session.cmp(&y.session)));
         rows.into_iter().map(|(_, row)| row).collect()
     }
@@ -837,7 +901,7 @@ impl State {
         let unseen = self.sessions.iter().filter(|(_, s)| s.unseen());
         let mut news: Vec<_> = unseen
             .map(|(id, s)| {
-                let (key, listed) = s.row(id, now);
+                let (key, listed) = s.row(id, self.name(id, s), now);
                 (key, News { number: s.news, alert: s.alert, listed })
             })
             .collect();
@@ -907,7 +971,7 @@ impl State {
         let age = age_at.saturating_duration_since(s.from);
         let stays = s.lingering() || s.minor();
         let nudge = if stays { Stage::Bubble } else { stage_at(age, self.speed()) };
-        let project = &s.project;
+        let project = self.name(id, s);
         let mut question = false;
         let (mood, mut stage, mut text) = match &s.phase {
             _ if held => (Mood::Work, Stage::Calm, String::new()),
@@ -997,7 +1061,105 @@ mod tests {
     }
 
     fn event(session: &str, kind: Kind) -> Event {
-        Event { agent: Agent::Claude, session: session.into(), project: "sbypass".into(), kind }
+        let (project, parent) = ("sbypass".into(), String::new());
+        Event { agent: Agent::Claude, session: session.into(), project, parent, title: None, kind }
+    }
+    /// A prompt in `parent/project`. An empty title means none.
+    fn prompt(session: &str, parent: &str, project: &str, title: &str) -> Event {
+        let (project, parent, title) = (project.into(), parent.into(), Some(title.into()));
+        Event { project, parent, title, ..event(session, Kind::Working) }
+    }
+    /// The names of all sessions, by their ids.
+    fn names(state: &State) -> Vec<String> {
+        let mut rows = state.list(Instant::now());
+        rows.sort_by(|a, b| a.session.cmp(&b.session));
+        rows.into_iter().map(|row| row.project).collect()
+    }
+
+    #[test]
+    fn sessions_of_a_folder_are_numbered_until_they_end() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(prompt("a", "is", "portfolyo", ""), t);
+        assert_eq!(names(&s), ["portfolyo"]);
+        s.apply(Event { agent: Agent::Agy, title: None, ..prompt("b", "IS", "Portfolyo", "") }, t);
+        assert_eq!(names(&s), ["portfolyo 1", "Portfolyo 2"]);
+        s.apply(event("a", Kind::Closed), t);
+        assert_eq!(names(&s), ["Portfolyo 2"]);
+        s.apply(prompt("c", "is", "portfolyo", ""), t);
+        s.apply(prompt("d", "is", "portfolyo", ""), t);
+        assert_eq!(names(&s), ["Portfolyo 2", "portfolyo 1", "portfolyo 3"]);
+        s.remove("b");
+        s.remove("d");
+        assert_eq!(names(&s), ["portfolyo"]);
+    }
+
+    #[test]
+    fn projects_of_one_name_are_told_apart_by_their_parents() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(prompt("a", "is", "web", ""), t);
+        s.apply(prompt("b", "okul", "Web", ""), t);
+        assert_eq!(names(&s), ["is/web", "okul/Web"]);
+        s.apply(prompt("c", "is", "web", ""), t);
+        assert_eq!(names(&s), ["is/web 1", "okul/Web", "is/web 2"]);
+        // At the root of a drive, or right in the user's folder.
+        s.apply(prompt("d", "", "web", ""), t);
+        assert_eq!(names(&s), ["is/web 1", "okul/Web", "is/web 2", "web 1"]);
+        s.apply(prompt("e", "", "web", ""), t);
+        assert_eq!(names(&s)[3..], ["web 1", "web 2"]);
+    }
+
+    #[test]
+    fn a_session_with_a_title_is_called_by_it() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(prompt("a", "is", "web", "Ödeme"), t);
+        s.apply(prompt("b", "is", "web", ""), t);
+        assert_eq!(names(&s), ["web · Ödeme", "web 2"]);
+        s.apply(prompt("b", "is", "web", "ödeme"), t);
+        assert_eq!(names(&s), ["web · Ödeme 1", "web · ödeme 2"]);
+        s.apply(prompt("c", "okul", "web", "Ödeme"), t);
+        assert_eq!(names(&s), ["is/web · Ödeme 1", "is/web · ödeme 2", "okul/web · Ödeme"]);
+        s.apply(prompt("b", "is", "web", "Sepet"), t);
+        s.remove("c");
+        // Other events do not say.
+        s.apply(event("a", waiting("Bash", json!(1))), t);
+        assert_eq!(s.view(t).text, "sbypass · Ödeme: Bash onayı bekliyor");
+        assert_eq!(s.news(t)[0].listed.project, "sbypass · Ödeme");
+        s.apply(prompt("a", "is", "web", ""), t);
+        assert_eq!(names(&s), ["web 1", "web · Sepet"]);
+        // Of an unknown folder.
+        s.apply(prompt("a", "", "", "Tek"), t);
+        assert_eq!(names(&s)[0], "web · Tek");
+        s.apply(prompt("d", "", "", "Tek"), t);
+        assert_eq!(names(&s)[2], "Tek");
+    }
+
+    #[test]
+    fn a_start_tells_the_title_but_begins_no_session() {
+        let t = Instant::now();
+        let mut s = State::new();
+        let opened = |title: Option<&str>| Event { title: title.map(Into::into), ..event("a", Kind::Opened) };
+        s.apply(opened(Some("Ödeme")), t);
+        assert!(s.list(t).is_empty() && !s.remembers("a"));
+        s.apply(event("a", Kind::Working), t);
+        s.apply(opened(Some("Ödeme")), t);
+        s.apply(opened(None), t);
+        assert_eq!(names(&s), ["sbypass · Ödeme"]);
+        assert_eq!(s.view(t).mood, Mood::Work);
+    }
+
+    #[test]
+    fn a_session_that_moves_gets_its_number_back() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(prompt("a", "is", "web", ""), t);
+        s.apply(prompt("a", "web", "src", ""), t);
+        s.apply(prompt("b", "is", "web", ""), t);
+        assert_eq!(names(&s), ["src", "web 2"]);
+        s.apply(prompt("a", "is", "web", ""), t);
+        assert_eq!(names(&s), ["web 1", "web 2"]);
     }
     fn waiting(tool: &str, input: Value) -> Kind {
         Kind::Waiting { tool: tool.into(), input }
@@ -1341,7 +1503,7 @@ mod tests {
         let new = s.view(t + secs(100));
         assert_eq!((new.session.as_deref(), new.stage), (Some("z"), Stage::Bubble));
         assert_ne!(new.alert, old.alert);
-        assert_eq!(new.text, "sbypass: Bash onayı bekliyor (+1)");
+        assert_eq!(new.text, "sbypass 1: Bash onayı bekliyor (+1)");
     }
 
     fn agy(session: &str, kind: Kind) -> Event {
@@ -1735,13 +1897,13 @@ mod tests {
         s.apply(event("b", done()), t + secs(1));
         s.apply(event("c", Kind::Failed), t + secs(2));
         s.apply(event("d", Kind::Working), t + secs(2));
-        assert_eq!(s.view(t + secs(3)).text, "sbypass: Bash onayı bekliyor (+2)");
+        assert_eq!(s.view(t + secs(3)).text, "sbypass 1: Bash onayı bekliyor (+2)");
         // A held alert does not count, nor does a seen one.
-        assert_eq!(s.view_holding(t + secs(3), |id, _| id == "c").text, "sbypass: Bash onayı bekliyor (+1)");
+        assert_eq!(s.view_holding(t + secs(3), |id, _| id == "c").text, "sbypass 1: Bash onayı bekliyor (+1)");
         s.seen("a");
-        assert_eq!(s.view(t + secs(3)).text, "sbypass bitti (+1)");
+        assert_eq!(s.view(t + secs(3)).text, "sbypass 2 bitti (+1)");
         s.seen("b");
-        assert_eq!(s.view(t + secs(3)).text, "sbypass hata verdi");
+        assert_eq!(s.view(t + secs(3)).text, "sbypass 3 hata verdi");
         s.seen("c");
         assert_eq!(s.view(t + secs(3)).text, "");
     }
@@ -2480,7 +2642,7 @@ mod tests {
         ];
         let expected: Vec<_> = expected.map(|(id, status, seconds)| (id.to_owned(), status, seconds)).into();
         assert_eq!(listed(&s, t + secs(100)), expected);
-        assert_eq!(s.list(t + secs(100))[0].project, "sbypass");
+        assert_eq!(s.list(t + secs(100))[0].project, "sbypass 6");
     }
 
     #[test]
@@ -2625,7 +2787,7 @@ mod tests {
         s.apply(event("b", waiting("Bash", json!(1))), t);
         check_every_stage(&s, t, Mood::Wait);
         let view = s.view(t);
-        assert_eq!((view.session.as_deref(), view.text.as_str()), (Some("b"), "sbypass: Bash onayı bekliyor"));
+        assert_eq!((view.session.as_deref(), view.text.as_str()), (Some("b"), "sbypass 2: Bash onayı bekliyor"));
     }
 
     #[test]
@@ -2733,7 +2895,7 @@ mod tests {
         let rows = s.list(t + secs(65));
         let expected = Listed {
             session: "a".into(),
-            project: "sbypass".into(),
+            project: "sbypass 3".into(),
             status: Status::Approval,
             seconds: Some(60),
             bell: Bell::Silent,

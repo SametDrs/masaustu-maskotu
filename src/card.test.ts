@@ -241,3 +241,16 @@ test("an_ended_session_keeps_its_place_but_does_nothing", () => {
   expect(page.all("row").map((line) => line.className)).toEqual(["row", "row"]);
   expect(page.all("project").map((name) => name.textContent)).toEqual(["p-a", "p-b"]);
 });
+
+test("a long name is cut in its parts, but never in its number", () => {
+  const parts = (project: string) => {
+    const { page } = card([row("a", { project })]);
+    const [name] = page.all("project");
+    return name.children.length ? name.children.map((part) => [part.className, part.textContent]) : name.textContent;
+  };
+  expect(parts("portfolyo")).toBe("portfolyo");
+  expect(parts("portfolyo 2")).toEqual([["part", "portfolyo"], ["number", " 2"]]);
+  expect(parts("is/web")).toEqual([["part", "is"], ["part", "/web"]]);
+  expect(parts("web · a/b")).toEqual([["part", "web"], ["part", " · a/b"]]);
+  expect(parts("is/web · Ödeme 1")).toEqual([["part", "is"], ["part", "/web"], ["part", " · Ödeme"], ["number", " 1"]]);
+});

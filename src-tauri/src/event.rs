@@ -39,8 +39,17 @@ pub struct Event {
     pub agent: Agent,
     pub session: String,
     pub project: String,
+    /// The name of the folder that the project's is in. Empty if there is none to show.
+    pub parent: String,
+    /// The name the user gave the session, empty for none. `None`: the event does not say.
+    pub title: Option<String>,
     pub kind: Kind,
 }
+
+/// The longest name of a session, in characters.
+const TITLE_CHARS: usize = 40;
+/// Stands for the user's own folder, whose name is theirs.
+const HOME: &str = "Kullanıcı klasörü";
 
 /// An id longer than this, in bytes, is none.
 const ID_LIMIT: usize = 128;
@@ -83,12 +92,14 @@ pub fn parse_claude(body: &[u8]) -> Option<Event> {
         "SubagentStop" => Kind::AgentStopped { id: agent_id()? },
         _ => return None,
     };
-    Some(Event {
-        agent: Agent::Claude,
-        session: text("session_id")?.to_owned(),
-        project: project_name(text("cwd").unwrap_or_default()),
-        kind,
-    })
+    let title = match text("session_title") {
+        Some(title) => Some(clean_title(title)),
+        // Every prompt of a session with a name tells it.
+        None => (kind == Kind::Working).then(String::new),
+    };
+    let (project, parent) = place(text("cwd").unwrap_or_default());
+    let session = text("session_id")?.to_owned();
+    Some(Event { agent: Agent::Claude, session, project, parent, title, kind })
 }
 
 /// Turns what `relay.rs` passes on into an event and the process of agy. `None` for bad or
@@ -132,18 +143,37 @@ pub fn parse_agy(body: &[u8]) -> Option<(Event, u32)> {
         },
         _ => return None,
     };
-    let project = project_name(text("cwd").unwrap_or_default());
+    let (project, parent) = place(text("cwd").unwrap_or_default());
     // Never the name of a session of Claude, whatever the id is.
     let session = format!("agy:{session}");
-    Some((Event { agent: Agent::Agy, session, project, kind }, pid))
+    Some((Event { agent: Agent::Agy, session, project, parent, title: None, kind }, pid))
 }
 
-fn project_name(cwd: &str) -> String {
-    cwd.trim_end_matches(['/', '\\'])
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or_default()
-        .to_owned()
+fn clean_title(title: &str) -> String {
+    let words = title.split(|c: char| c.is_whitespace() || c.is_control()).filter(|word| !word.is_empty());
+    let line = words.collect::<Vec<_>>().join(" ");
+    line.chars().take(TITLE_CHARS).collect::<String>().trim_end().to_owned()
+}
+
+/// The names of the project and of the folder it is in.
+fn place(cwd: &str) -> (String, String) {
+    place_in(cwd, &std::env::var("USERPROFILE").unwrap_or_default())
+}
+
+/// `home`: the user's folder, whose name is never told.
+fn place_in(cwd: &str, home: &str) -> (String, String) {
+    let parts = |path: &str| -> Vec<String> {
+        path.split(['/', '\\']).filter(|part| !part.is_empty()).map(str::to_owned).collect()
+    };
+    let lower = |parts: &[String]| parts.iter().map(|part| part.to_lowercase()).collect::<Vec<_>>();
+    let (cwd, home) = (parts(cwd), lower(&parts(home)));
+    let Some((project, above)) = cwd.split_last() else { return Default::default() };
+    if lower(&cwd) == home {
+        return (HOME.to_owned(), String::new());
+    }
+    // Not a drive, and not the user's name, wherever it is.
+    let shown = |parent: &&String| !parent.ends_with(':') && Some(&parent.to_lowercase()) != home.last();
+    (project.clone(), above.last().filter(shown).cloned().unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -349,8 +379,53 @@ mod tests {
 
     #[test]
     fn project_is_cwd_last_part() {
-        assert_eq!(project_name(r"C:\x\sbypass"), "sbypass");
-        assert_eq!(project_name(r"C:\x\sbypass\"), "sbypass");
-        assert_eq!(project_name("/x/sbypass"), "sbypass");
+        assert_eq!(place(r"C:\x\sbypass").0, "sbypass");
+        assert_eq!(place(r"C:\x\sbypass\").0, "sbypass");
+        assert_eq!(place("/x/sbypass").0, "sbypass");
+    }
+
+    #[test]
+    fn the_parent_is_told_without_the_path_or_the_users_name() {
+        for (cwd, project, parent) in [
+            (r"C:\x\is\proje", "proje", "is"),
+            ("c:/x/is/proje/", "proje", "is"),
+            (r"D:\proje", "proje", ""),
+            (r"D:\", "D:", ""),
+            ("/proje", "proje", ""),
+            ("", "", ""),
+            (r"C:\Users\Ornek\proje", "proje", ""),
+            ("c:/users/ORNEK/proje", "proje", ""),
+            (r"D:\yedek\ornek\proje", "proje", ""),
+            (r"C:\Users\Ornek\is\proje", "proje", "is"),
+            (r"C:\Users\Ornek", HOME, ""),
+            ("c:/users/ornek/", HOME, ""),
+        ] {
+            let expected = (project.to_owned(), parent.to_owned());
+            assert_eq!(place_in(cwd, r"C:\Users\Ornek"), expected, "{cwd}");
+        }
+        // Nobody knows the user's folder.
+        assert_eq!(place_in(r"C:\is\proje", ""), ("proje".to_owned(), "is".to_owned()));
+        assert_eq!(place_in("", ""), Default::default());
+    }
+
+    #[test]
+    fn a_title_is_told_by_a_start_or_a_prompt() {
+        use serde_json::json;
+        let title = |event: &str, title: Value| {
+            let mut body = json!({ "session_id": "s", "hook_event_name": event });
+            if !title.is_null() {
+                body["session_title"] = title;
+            }
+            parse_claude(body.to_string().as_bytes()).unwrap().title
+        };
+        for event in ["SessionStart", "UserPromptSubmit"] {
+            assert_eq!(title(event, json!("Deneme")).as_deref(), Some("Deneme"));
+            assert_eq!(title(event, json!(" a\n\u{1b}b\t ")).as_deref(), Some("a b"));
+            assert_eq!(title(event, json!("ş".repeat(99))), Some("ş".repeat(40)));
+        }
+        // Only a prompt without one means that there is none.
+        assert_eq!(title("UserPromptSubmit", json!(null)).as_deref(), Some(""));
+        assert_eq!(title("SessionStart", json!(null)), None);
+        assert_eq!(title("Stop", json!(null)), None);
     }
 }

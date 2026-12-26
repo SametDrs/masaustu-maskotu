@@ -17,6 +17,18 @@ function cell(name: string, text: string) {
   return span;
 }
 
+/** The name of a session. Where it does not fit, each of its parts is cut but never its number. */
+function title(name: string) {
+  const [, first, ...rest] = /^([^/]*?)(\/.*?)?( · .*?)?( \d{1,3})?$/.exec(name) ?? [name, name];
+  const number = rest.pop();
+  const parts = [first, ...rest].filter(Boolean);
+  if (parts.length + (number ? 1 : 0) < 2) return cell("project", name);
+  const whole = cell("project parts", "");
+  whole.append(...parts.map((part) => cell("part", part)), ...(number ? [cell("number", number)] : []));
+  whole.title = name;
+  return whole;
+}
+
 function button(name: string, clicked: () => void) {
   const element = document.createElement("button");
   element.type = "button";
@@ -102,7 +114,7 @@ export class Card {
         if (!row.gone) session.title = "Penceresi bulunamadı";
       }
       const dot = cell(`dot ${row.status}`, "");
-      session.append(dot, cell("project", row.project), cell("status", row.what), cell("time", row.seconds));
+      session.append(dot, title(row.project), cell("status", row.what), cell("time", row.seconds));
       line.append(session);
       if (row.gone) return line;
       // Beside the session and not in it, so a click is only for one of them.

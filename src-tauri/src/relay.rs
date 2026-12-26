@@ -35,9 +35,9 @@ const INPUT_LIMIT: u64 = 16 * 1024 * 1024;
 /// That of Claude Code can hold a whole edited file, before and after.
 const CLAUDE_LIMIT: u64 = 64 * 1024 * 1024;
 /// The fields of a Claude Code hook that the app reads.
-const CLAUDE_FIELDS: [&str; 8] = [
+const CLAUDE_FIELDS: [&str; 9] = [
     "hook_event_name", "session_id", "cwd", "tool_name", "tool_input", "tool_use_id", "agent_id",
-    "background_tasks",
+    "background_tasks", "session_title",
 ];
 /// Programs a session is started from by hand. The desktop app is not among them.
 const TERMINALS: [&str; 7] = [
@@ -367,6 +367,16 @@ mod tests {
             "hook_event_name": "PostToolUse", "session_id": "s", "cwd": r"C:\x\proje",
             "tool_name": "Write", "tool_input": { "file_path": "a" },
         }));
+    }
+
+    #[test]
+    fn the_name_of_a_session_is_passed_on() {
+        for event in ["SessionStart", "UserPromptSubmit"] {
+            let mut input = json!({ "hook_event_name": event, "session_id": "s", "session_title": "Deneme" });
+            assert_eq!(claude_report(&input), input);
+            input.as_object_mut().unwrap().shift_remove("session_title");
+            assert_eq!(claude_report(&input), input);
+        }
     }
 
     #[test]

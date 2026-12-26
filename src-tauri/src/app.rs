@@ -625,6 +625,7 @@ impl<D: Desktop> Engine<D> {
             self.agent(pid);
         }
         if event.kind == Kind::Opened {
+            self.state.apply(event, now);
             return None;
         }
         self.meeting.heard();
@@ -2444,7 +2445,8 @@ mod tests {
     }
 
     fn event(session: &str, kind: Kind) -> Event {
-        Event { agent: Agent::Claude, session: session.into(), project: "p".into(), kind }
+        let (project, parent) = ("p".into(), String::new());
+        Event { agent: Agent::Claude, session: session.into(), project, parent, title: None, kind }
     }
     fn waiting() -> Kind {
         Kind::Waiting { tool: "Bash".into(), input: serde_json::Value::Null }
@@ -3253,7 +3255,7 @@ mod tests {
         assert_eq!(e.tick(t).look, None);
         e.lock(false, t);
         // None of these counted as told.
-        assert_eq!(e.tick(t).look.as_deref(), Some("p sekmesine bak"));
+        assert_eq!(e.tick(t).look.as_deref(), Some("p 2 sekmesine bak"));
         assert_eq!(e.tick(t).look, None);
         e.look(goal("c", 1), t);
         assert_eq!(e.tick(t).look, None);
@@ -5642,7 +5644,7 @@ mod tests {
         assert_eq!(windows, [("a", true), ("b", false), ("c", false)]);
         let told = serde_json::to_value(&rows[0]).unwrap();
         let expected = serde_json::json!(
-            { "session": "a", "project": "p", "status": "approval", "seconds": 2, "bell": "all", "window": true, "running": null, "cause": 1 }
+            { "session": "a", "project": "p 1", "status": "approval", "seconds": 2, "bell": "all", "window": true, "running": null, "cause": 1 }
         );
         assert_eq!(told, expected);
     }

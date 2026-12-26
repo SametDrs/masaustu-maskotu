@@ -1,5 +1,5 @@
 //! What came up while nobody was at the computer, told in one balloon once the user is back. Only the
-//! project, the state and the time, and only in memory.
+//! name, the state and the time, and only in memory.
 
 use crate::state::{News, Status};
 use std::time::{Duration, Instant};
@@ -139,11 +139,36 @@ fn text(news: &[&News]) -> String {
     named.join(", ") + &more
 }
 
-/// The name of a project, cut to fit a balloon.
-pub fn short(project: &str) -> String {
-    match project.chars().count() {
-        ..=NAME_CHARS => project.to_owned(),
-        _ => project.chars().take(NAME_CHARS - 1).chain(['…']).collect(),
+/// The name of a session, cut to fit a balloon. What tells it from others stays: its number, and
+/// something of its title or parent folder.
+pub fn short(name: &str) -> String {
+    let digits = |end: &str| (1..=3).contains(&end.len()) && end.bytes().all(|b| b.is_ascii_digit());
+    let rest = name.rsplit_once(' ').filter(|(_, end)| digits(end)).map_or(name, |(rest, _)| rest);
+    let number = &name[rest.len()..];
+    cut(rest, NAME_CHARS - number.len()) + number
+}
+
+/// Cuts each part of a name, but none that is short.
+fn cut(name: &str, room: usize) -> String {
+    let length = |text: &str| text.chars().count();
+    if length(name) <= room {
+        return name.to_owned();
+    }
+    for between in [" · ", "/"] {
+        if let Some((first, last)) = name.split_once(between) {
+            let room = room - length(between);
+            let first = cut(first, (room / 2).max(room.saturating_sub(length(last))));
+            let last = cut_end(last, room - length(&first));
+            return first + between + &last;
+        }
+    }
+    cut_end(name, room)
+}
+
+fn cut_end(text: &str, room: usize) -> String {
+    match text.chars().count() {
+        length if length <= room => text.to_owned(),
+        _ => text.chars().take(room - 1).chain(['…']).collect(),
     }
 }
 
@@ -263,6 +288,23 @@ mod tests {
         assert!(told.ends_with(" ve 97 oturum daha") && told.starts_with(&format!("{}… 59", "ş".repeat(23))));
         let fits = "a".repeat(24);
         assert_eq!(piece(&news(1, &fits, Status::Done, None)), format!("{fits} bitti"));
+    }
+
+    #[test]
+    fn a_short_name_keeps_what_tells_it_from_others() {
+        let long = "a".repeat(40);
+        for (name, expected) in [
+            ("portfolyo 2".to_owned(), "portfolyo 2".to_owned()),
+            (format!("{long} 12"), format!("{}… 12", "a".repeat(20))),
+            (format!("{long} · Sepet"), format!("{}… · Sepet", "a".repeat(15))),
+            (format!("web · {long} 2"), format!("web · {}… 2", "a".repeat(15))),
+            (format!("{long} · {long} 2"), format!("{}… · {}… 2", "a".repeat(8), "a".repeat(9))),
+            (format!("{long}/web"), format!("{}…/web", "a".repeat(19))),
+            (format!("{long}/{long} · {long} 999"), "aa…/aaa… · aaaaaaaa… 999".to_owned()),
+        ] {
+            assert_eq!(short(&name), expected, "{name}");
+            assert!(short(&name).chars().count() <= NAME_CHARS);
+        }
     }
 
     #[test]

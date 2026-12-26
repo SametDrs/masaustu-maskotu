@@ -23,10 +23,13 @@ export type Panel = {
   version: string;
 };
 
+export type Change = Partial<Omit<Settings, "home" | "lines">> & { lines?: Partial<Settings["lines"]> };
+
 /** What the page asks of the app. Everything that can fail rejects with a text for the user. */
 export type Api = {
   panel(): Promise<Panel>;
-  change(to: Partial<Omit<Settings, "home">>): Promise<void>;
+  /** Of the phrases, too, whatever is left out stays. */
+  change(to: Change): Promise<void>;
   resetHome(): Promise<void>;
   onSettings(listener: (settings: Settings) => void): Promise<unknown>;
   hookStatus(): Promise<Health>;

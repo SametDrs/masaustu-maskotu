@@ -1,6 +1,7 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { app, type Agy, type Api, type LastEvents, type Panel, type Slot } from "./ayarlar-api";
 import { HOOKS, HookLink } from "./hook-link";
+import { Drafts, type Mark } from "./drafts";
 import { sample } from "./knock";
 import { lastEvent } from "./last-event";
 import { latest } from "./latest";
@@ -315,8 +316,8 @@ function drawAgy(errors: { hooks: string; approvals: string }) {
 
 const areas = [...document.querySelectorAll<HTMLTextAreaElement>("[data-occasion]")];
 const occasion = (area: HTMLTextAreaElement) => area.dataset.occasion as Occasion;
-/** After the last key, in milliseconds. */
-const TYPED = 400;
+/** After the last key, in milliseconds. Short, as closing the window need not let the page save. */
+const TYPED = 150;
 let typing: number | undefined;
 
 /** What is not kept stays in the field, and is said. */
@@ -328,22 +329,31 @@ function sayCut(area: HTMLTextAreaElement) {
   ].filter(Boolean).join(" ");
 }
 
-function showLines(saved: Settings["lines"]) {
+/** Each save carries only what was edited: the other lists stay as they are. */
+const drafts = new Drafts<Occasion>((edited) => {
+  const lines = areas.filter((area) => edited.includes(occasion(area)))
+    .map((area) => [occasion(area), clean(area.value).lines]);
+  return api.change({ lines: Object.fromEntries(lines) });
+});
+
+function showLines(saved: Settings["lines"], mark: Mark<Occasion>) {
   for (const area of areas) {
     const lines = saved[occasion(area)];
-    // Not under the user's hands, nor over what already says the same.
-    if (area !== document.activeElement && clean(area.value).lines.join("\n") !== lines.join("\n")) {
+    // Not under the user's hands, nor over a newer edit, nor over what already says the same.
+    if (area !== document.activeElement && drafts.takes(occasion(area), mark)
+      && clean(area.value).lines.join("\n") !== lines.join("\n")) {
       area.value = lines.join("\n");
     }
+    // Typing before the saved phrases are there would replace them.
+    area.disabled = false;
     sayCut(area);
   }
 }
 
 function saveLines() {
   clearTimeout(typing);
-  typing = undefined;
-  const lines = Object.fromEntries(areas.map((area) => [occasion(area), clean(area.value).lines]));
-  void attempt(() => api.change({ lines: lines as Settings["lines"] })).then(refresh);
+  const saving = drafts.save();
+  if (saving) void attempt(() => saving).then(refresh);
 }
 
 /* Ayarlar */
@@ -358,7 +368,7 @@ function showRange({ start, end }: { start: number; end: number }) {
   }
 }
 
-function render() {
+function render(mark: Mark<Occasion>) {
   const { settings } = panel;
   drawMascots();
   for (const input of mascots.querySelectorAll("input")) input.checked = input.value === settings.mascot;
@@ -378,14 +388,13 @@ function render() {
   range.checked = settings.range !== null;
   element("sliders").hidden = !range.checked;
   showRange(settings.range ?? { start: 0, end: 100 });
-  // Not while something typed still waits to be saved.
-  if (typing === undefined) showLines(settings.lines);
+  showLines(settings.lines, mark);
   element("version").textContent = `Sürüm ${panel.version}`;
 }
 
-const askPanel = latest(() => api.panel(), (next) => {
+const askPanel = latest(async () => ({ mark: drafts.mark(), next: await api.panel() }), ({ mark, next }) => {
   panel = next;
-  render();
+  render(mark);
 });
 
 /** Shows how things are now. Only the app knows that, and whether it got the shortcut's keys. Never
@@ -414,11 +423,17 @@ function connect() {
     // Also while typing: closing the window need not leave the field first.
     area.addEventListener("input", () => {
       sayCut(area);
+      drafts.edit(occasion(area));
       clearTimeout(typing);
       typing = window.setTimeout(saveLines, TYPED);
     });
     area.addEventListener("change", saveLines);
   }
+  // What still waits goes out now, as far as a closing window lets it.
+  addEventListener("pagehide", saveLines);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) saveLines();
+  });
   reset.addEventListener("click", () => void attempt(api.resetHome));
   element("demo").addEventListener("click", () => void attempt(api.demo));
   element("releases").addEventListener("click", () => void attempt(api.openReleases));

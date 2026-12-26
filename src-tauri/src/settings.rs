@@ -77,6 +77,29 @@ pub struct Lines {
     pub land: Vec<String>,
 }
 
+/// New phrases for some occasions. Those of the others stay.
+#[derive(Debug, Default, Deserialize)]
+pub struct LinesChange {
+    wake: Option<Vec<String>>,
+    hit: Option<Vec<String>>,
+    shake: Option<Vec<String>>,
+    throw: Option<Vec<String>>,
+    land: Option<Vec<String>>,
+}
+
+impl LinesChange {
+    pub fn apply(self, to: Lines) -> Lines {
+        Lines {
+            wake: self.wake.unwrap_or(to.wake),
+            hit: self.hit.unwrap_or(to.hit),
+            shake: self.shake.unwrap_or(to.shake),
+            throw: self.throw.unwrap_or(to.throw),
+            land: self.land.unwrap_or(to.land),
+        }
+        .cleaned()
+    }
+}
+
 impl Lines {
     /// Trimmed, without the blank ones, and within the limits.
     pub fn cleaned(self) -> Self {
@@ -546,6 +569,14 @@ mod tests {
         assert_eq!(lines.wake, ["bir", "a b"]);
         assert_eq!(lines.hit, ["🐢".repeat(80), "ş".repeat(80)]);
         assert_eq!((lines.shake.len(), lines.shake[19].as_str()), (20, "19"));
+    }
+
+    #[test]
+    fn a_change_of_one_list_leaves_the_others() {
+        let kept = Lines { wake: vec!["bir".into()], hit: vec!["iki".into()], ..Lines::default() };
+        let change: LinesChange = serde_json::from_str(r#"{"hit": [" üç "], "land": []}"#).unwrap();
+        let changed = Lines { hit: vec!["üç".into()], ..kept.clone() };
+        assert_eq!(change.apply(kept), changed);
     }
 
     #[test]

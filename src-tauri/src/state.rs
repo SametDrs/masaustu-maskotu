@@ -54,6 +54,9 @@ const LINGER_IN_VIEW: f64 = 30.0;
 /// Input older than this, in seconds, no longer shows that the user is busy at the computer.
 const RECENT: f64 = 10.0;
 
+/// How long a snoozed alert is hidden. Patience does not stretch it.
+const SNOOZE: f64 = 180.0;
+
 /// An unknown duration counts as long.
 fn is_short(took: Option<Duration>, speed: f64) -> bool {
     took.is_some_and(|took| took < Duration::from_secs_f64(SHORT_JOB / speed))
@@ -239,6 +242,8 @@ struct Session {
     /// When the current turn started, if we saw it start.
     started: Option<Instant>,
     seen: bool,
+    /// When the user put the current alert off, while that hides it.
+    snoozed: Option<Instant>,
     /// Running subagents by id, with when each started.
     helpers: HashMap<String, Instant>,
     /// What the session itself uses; its subagents do not count.
@@ -324,6 +329,7 @@ impl Session {
         self.alert = alert;
         self.cause = alert;
         self.seen = false;
+        self.snoozed = None;
     }
 
     /// The alert starts over as a new one. If it has lingered it does not do so again.
@@ -343,9 +349,15 @@ impl Session {
         self.enter(Phase::Working, now, alert);
     }
 
-    fn alerting(&self) -> bool {
+    /// Whether there is an alert the user has not seen, snoozed or not.
+    fn unseen(&self) -> bool {
         let news = matches!(self.phase, Phase::Waiting(_) | Phase::Done { .. } | Phase::Failed);
         news && !self.seen && self.bell != Bell::Silent
+    }
+
+    /// Whether such an alert is up now.
+    fn alerting(&self) -> bool {
+        self.unseen() && self.snoozed.is_none()
     }
 
     fn lingering(&self) -> bool {
@@ -446,6 +458,7 @@ impl State {
             waited: now,
             started: None,
             seen: false,
+            snoozed: None,
             helpers: HashMap::new(),
             tools: Tools::default(),
             approval: (false, 0),
@@ -499,7 +512,7 @@ impl State {
                     if !known {
                         pending.push((tool, input));
                     }
-                    if new_prompt && session.seen {
+                    if new_prompt && (session.seen || session.snoozed.is_some()) {
                         session.alert_anew(now, alert);
                     }
                 } else {
@@ -572,7 +585,30 @@ impl State {
     pub fn seen(&mut self, session: &str) {
         if let Some(session) = self.sessions.get_mut(session) {
             session.seen = true;
+            session.snoozed = None;
         }
+    }
+
+    /// Hides the alert of the session for a while. Nothing happens without one that is up.
+    pub fn snooze(&mut self, session: &str, now: Instant) {
+        if let Some(session) = self.sessions.get_mut(session).filter(|s| s.alerting()) {
+            session.snoozed = Some(now);
+        }
+    }
+
+    /// Whether the session has an alert that is hidden by that.
+    pub fn snoozed(&self, session: &str) -> bool {
+        self.sessions.get(session).is_some_and(|s| s.unseen() && s.snoozed.is_some())
+    }
+
+    /// Tells every alert anew that was snoozed for long enough. Call it often.
+    pub fn remind(&mut self, now: Instant) {
+        if self.frozen.is_some() {
+            return;
+        }
+        let time = Duration::from_secs_f64(SNOOZE / speed());
+        let over = |since| now.saturating_duration_since(since) >= time;
+        self.retell(now, |s| s.snoozed.is_some_and(over));
     }
 
     /// Whether an alert lingers or may still begin to.
@@ -618,9 +654,13 @@ impl State {
     }
 
     /// Every unseen alert starts over as a new one, the oldest first as before. One that has
-    /// lingered does not do so again.
+    /// lingered does not do so again. A snoozed one still waits for its time.
     pub fn restart_alerts(&mut self, now: Instant) {
-        let mut due: Vec<_> = self.sessions.values_mut().filter(|s| s.alerting()).collect();
+        self.retell(now, Session::alerting);
+    }
+
+    fn retell(&mut self, now: Instant, which: impl Fn(&Session) -> bool) {
+        let mut due: Vec<_> = self.sessions.values_mut().filter(|s| which(s)).collect();
         due.sort_by_key(|s| (s.since, s.alert));
         for session in due {
             self.events += 1;
@@ -645,8 +685,8 @@ impl State {
         }
     }
 
-    /// Stops the stage times, or lets them go on: every alert then has the age it had, and one
-    /// raised in between starts at age 0. Told twice, the first time counts.
+    /// Stops the stage times and the snoozes, or lets them go on: every alert then has the age it had,
+    /// and one raised in between starts at age 0. Told twice, the first time counts.
     pub fn freeze(&mut self, on: bool, now: Instant) {
         if on {
             self.frozen.get_or_insert(now);
@@ -654,6 +694,9 @@ impl State {
             for session in self.sessions.values_mut() {
                 session.since += now.saturating_duration_since(session.since.max(from));
                 session.from += now.saturating_duration_since(session.from.max(from));
+                if let Some(since) = &mut session.snoozed {
+                    *since += now.saturating_duration_since((*since).max(from));
+                }
             }
         }
     }
@@ -743,7 +786,7 @@ impl State {
         matches!(session.phase, Phase::Waiting(_)).then_some(session.wait)
     }
 
-    /// Whether the session has an alert the user has not seen.
+    /// Whether the session has an alert the user has not seen, and that is not snoozed.
     pub fn alerting(&self, session: &str) -> bool {
         self.sessions.get(session).is_some_and(Session::alerting)
     }
@@ -753,12 +796,12 @@ impl State {
         self.sessions.get(session).map_or(0, |s| s.cause)
     }
 
-    /// Whether no session has an alert that is unseen, or about to be raised by `settle`, nor a bell
-    /// that a restart of the app would forget.
+    /// Whether no session has an alert that is unseen, snoozed or not, or about to be raised by `settle`,
+    /// nor a bell that a restart of the app would forget.
     pub fn quiet(&self) -> bool {
         let coming = |s: &Session| s.approval.0 && matches!(s.phase, Phase::Working);
         self.bells.is_empty()
-            && !self.sessions.values().any(|s| s.alerting() || coming(s) || s.bell != Bell::All)
+            && !self.sessions.values().any(|s| s.unseen() || coming(s) || s.bell != Bell::All)
     }
 
     /// Running subagents over all sessions.
@@ -778,7 +821,7 @@ impl State {
     pub fn untold(&self, session: &str) -> bool {
         self.sessions
             .get(session)
-            .is_some_and(|s| s.alerting() && !matches!(s.phase, Phase::Waiting(_)))
+            .is_some_and(|s| s.unseen() && !matches!(s.phase, Phase::Waiting(_)))
     }
 
     /// Every session: those waiting for an answer first, then the ends nobody has seen, then those
@@ -789,9 +832,9 @@ impl State {
         rows.into_iter().map(|(_, row)| row).collect()
     }
 
-    /// Every alert the user has not seen, in the order of the card.
+    /// Every alert the user has not seen, snoozed or not, in the order of the card.
     pub fn news(&self, now: Instant) -> Vec<News> {
-        let unseen = self.sessions.iter().filter(|(_, s)| s.alerting());
+        let unseen = self.sessions.iter().filter(|(_, s)| s.unseen());
         let mut news: Vec<_> = unseen
             .map(|(id, s)| {
                 let (key, listed) = s.row(id, now);
@@ -2759,5 +2802,208 @@ mod tests {
         let all = [Status::Approval, Status::Question, Status::Done, Status::Failed, Status::Working, Status::Idle];
         let told = serde_json::to_string(&all).unwrap();
         assert_eq!(told, r#"["approval","question","done","failed","working","idle"]"#);
+    }
+
+    /// Ticks as the engine does, and gives what is shown then.
+    fn later(state: &mut State, now: Instant) -> View {
+        state.remind(now);
+        state.view(now)
+    }
+
+    #[test]
+    fn a_snoozed_alert_is_hidden_for_three_minutes_whatever_the_patience() {
+        for patience in [Patience::Normal, Patience::Hasty, Patience::Calm] {
+            let t = Instant::now();
+            let mut s = alerting(t);
+            s.patience = patience;
+            let first = s.view(t + secs(60));
+            // As often as one likes.
+            for round in 0..3 {
+                let t = t + secs(60 + round * 200);
+                s.snooze("a", t);
+                for passed in [ms(0), secs(60), ms(179_999)] {
+                    let view = later(&mut s, t + passed);
+                    assert_eq!((view.mood, view.stage, view.alert), (Mood::Wait, Stage::Calm, 0));
+                    assert!(view.text.is_empty() && !s.alerting("a") && !s.may_linger());
+                }
+                let last = later(&mut s, t + secs(180));
+                assert_eq!((last.stage, &last.text), (Stage::Bubble, &first.text));
+                assert!(last.alert > first.alert && last.cause == first.cause);
+                // Told once.
+                assert_eq!(later(&mut s, t + secs(181)), last);
+            }
+        }
+    }
+
+    #[test]
+    fn after_a_snooze_every_stage_comes_again() {
+        let t = Instant::now();
+        let mut s = alerting(t);
+        s.snooze("a", t + secs(40));
+        s.remind(t + secs(220));
+        check_every_stage(&s, t + secs(220), Mood::Wait);
+    }
+
+    #[test]
+    fn only_an_open_and_unseen_alert_can_be_snoozed() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(event("work", Kind::TurnStarted), t);
+        s.apply(event("seen", done()), t);
+        s.seen("seen");
+        s.apply(event("silent", done()), t);
+        ring(&mut s, "silent", Bell::Silent, t);
+        for session in ["work", "seen", "silent", "nobody"] {
+            s.snooze(session, t);
+            assert!(!s.snoozed(session), "{session}");
+        }
+        assert!(!s.knows("nobody"));
+        // One more click does not put it off again.
+        s.apply(event("a", waiting("Bash", json!(1))), t);
+        s.snooze("a", t);
+        s.snooze("a", t + secs(100));
+        assert_eq!(later(&mut s, t + secs(180)).stage, Stage::Bubble);
+    }
+
+    #[test]
+    fn whatever_ends_the_alert_or_takes_its_place_ends_the_snooze() {
+        let t = Instant::now();
+        let now = t + secs(20);
+        for (kind, stage) in [
+            (tool_done("Bash", json!(1)), Stage::Calm),
+            (Kind::TurnStarted, Stage::Calm),
+            (Kind::Working, Stage::Calm),
+            (Kind::Interrupted, Stage::Calm),
+            (Kind::Closed, Stage::Calm),
+            (done(), Stage::Bubble),
+            (Kind::Failed, Stage::Bubble),
+            (waiting("Write", json!(2)), Stage::Bubble),
+            (waiting("Bash", json!(1)), Stage::Bubble),
+        ] {
+            let mut s = alerting(t);
+            s.snooze("a", t + secs(10));
+            s.apply(event("a", kind.clone()), now);
+            assert!(!s.snoozed("a"));
+            let view = later(&mut s, now);
+            assert_eq!(view.stage, stage, "{kind:?}");
+            // Nothing is left to come of it.
+            assert_eq!(later(&mut s, t + secs(191)).alert, view.alert, "{kind:?}");
+        }
+        let mut s = alerting(t);
+        s.snooze("a", t);
+        s.seen("a");
+        assert!(!s.snoozed("a") && later(&mut s, t + secs(180)).stage == Stage::Calm);
+    }
+
+    #[test]
+    fn what_says_nothing_new_leaves_the_snooze_alone() {
+        let t = Instant::now();
+        let mut s = State::new();
+        replay(&mut s, t, PRE_QUESTION);
+        let session = s.view(t).session.unwrap();
+        s.snooze(&session, t);
+        replay(&mut s, t + secs(1), PERMISSION_QUESTION);
+        assert!(s.snoozed(&session));
+        let mut s = State::new();
+        s.apply(event("a", done()), t);
+        s.snooze("a", t);
+        s.apply(event("a", done()), t + secs(1));
+        s.apply(event("a", starts("Bash", "1")), t + secs(2));
+        assert!(s.snoozed("a"));
+    }
+
+    #[test]
+    fn a_snoozed_alert_neither_hides_nor_counts() {
+        let t = Instant::now();
+        let mut s = alerting(t);
+        s.apply(event("b", waiting("Bash", json!(1))), t + secs(1));
+        s.apply(event("c", done()), t + secs(2));
+        assert!(s.view(t + secs(5)).text.ends_with("(+2)"));
+        let b = s.cause("b");
+        s.snooze("a", t + secs(5));
+        let view = later(&mut s, t + secs(11));
+        assert_eq!((view.session.as_deref(), view.stage, view.cause), (Some("b"), Stage::Center, b));
+        assert!(view.text.ends_with("(+1)"));
+        // Back again, it counts, but the one that is further on stays.
+        let view = later(&mut s, t + secs(185));
+        assert_eq!((view.session.as_deref(), view.stage), (Some("b"), Stage::Sulk));
+        assert!(view.text.ends_with("(+2)"));
+    }
+
+    #[test]
+    fn a_snoozed_alert_is_still_there() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(event("a", done()), t);
+        let before = s.news(t);
+        s.snooze("a", t);
+        assert!(!s.quiet() && s.untold("a"));
+        assert_eq!(s.news(t), before);
+        s.remind(t + secs(180));
+        assert!(!s.quiet() && s.untold("a"));
+        assert_eq!(s.news(t)[0].number, before[0].number);
+        s.snooze("a", t + secs(180));
+        s.seen("a");
+        assert!(s.quiet() && !s.untold("a") && s.news(t).is_empty());
+    }
+
+    #[test]
+    fn a_snooze_stands_still_while_frozen() {
+        let t = Instant::now();
+        let mut s = alerting(t);
+        s.snooze("a", t + secs(10));
+        s.freeze(true, t + secs(70));
+        assert_eq!(later(&mut s, t + secs(5000)).stage, Stage::Calm);
+        s.freeze(false, t + secs(10_000));
+        assert_eq!(later(&mut s, t + secs(10_119)).stage, Stage::Calm);
+        assert_eq!(later(&mut s, t + secs(10_120)).stage, Stage::Bubble);
+        // Begun while frozen, all of it is still to come.
+        s.freeze(true, t + secs(11_000));
+        s.snooze("a", t + secs(11_100));
+        s.freeze(false, t + secs(12_000));
+        assert_eq!(later(&mut s, t + secs(12_179)).stage, Stage::Calm);
+        assert_eq!(later(&mut s, t + secs(12_180)).stage, Stage::Bubble);
+    }
+
+    #[test]
+    fn neither_the_end_of_a_mute_nor_the_bell_ends_a_snooze() {
+        let t = Instant::now();
+        let mut s = alerting(t);
+        s.snooze("a", t);
+        s.restart_alerts(t + secs(10));
+        for _ in 0..3 {
+            s.bell("a", t + secs(20));
+            assert_eq!(later(&mut s, t + secs(20)).stage, Stage::Calm);
+        }
+        assert_eq!(later(&mut s, t + secs(179)).stage, Stage::Calm);
+        assert_eq!(later(&mut s, t + secs(180)).stage, Stage::Bubble);
+        // Over while silent: it is told once it rings again.
+        s.snooze("a", t + secs(200));
+        ring(&mut s, "a", Bell::Silent, t + secs(200));
+        assert_eq!(later(&mut s, t + secs(380)).stage, Stage::Calm);
+        ring(&mut s, "a", Bell::All, t + secs(400));
+        assert_eq!(later(&mut s, t + secs(400)).stage, Stage::Bubble);
+        // With only its balloon it stays one.
+        ring(&mut s, "a", Bell::Balloon, t + secs(400));
+        s.snooze("a", t + secs(400));
+        assert_eq!(later(&mut s, t + secs(580)).stage, Stage::Bubble);
+        assert_eq!(later(&mut s, t + secs(700)).stage, Stage::Bubble);
+    }
+
+    #[test]
+    fn an_alert_that_has_lingered_does_not_do_so_after_a_snooze() {
+        let t = Instant::now();
+        for lingered in [true, false] {
+            let mut s = alerting(t);
+            s.linger(t, BUSY.filter(|_| lingered), |_| false);
+            s.snooze("a", t);
+            s.linger(t + secs(60), BUSY, |_| true); // hidden, it does not begin to
+            s.remind(t + secs(180));
+            assert_eq!(s.may_linger(), !lingered);
+            s.linger(t + secs(180), BUSY, |_| false);
+            s.linger(t + secs(190), BUSY, |_| false);
+            let stage = if lingered { Stage::Center } else { Stage::Bubble };
+            check(&s, t + secs(190), Mood::Wait, stage);
+        }
     }
 }

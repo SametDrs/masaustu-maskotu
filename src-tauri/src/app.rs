@@ -606,8 +606,8 @@ impl<D: Desktop> Engine<D> {
     }
 
     /// Whether the app can go and come back without spoiling anything: no alert is up or coming, not
-    /// even one held back by the mute, which would not survive that. Nor is the first hint up, the
-    /// creature held, the demo running, the video paused, or the app about to end anyway.
+    /// even one held back by the mute or snoozed, which would not survive that. Nor is the first hint
+    /// up, the creature held, the demo running, the video paused, or the app about to end anyway.
     pub fn idle(&self) -> bool {
         self.state.quiet()
             && self.view.stage == Stage::Calm
@@ -1137,20 +1137,22 @@ impl<D: Desktop> Engine<D> {
     }
 
     /// Silences the clicked session and returns the window to bring forward. The view may have
-    /// moved on since the page drew it. While muted the alert is hidden, so only going to its
-    /// window counts as seeing it.
+    /// moved on since the page drew it. While muted or snoozed the alert is hidden, so only going to
+    /// its window counts as seeing it.
     pub fn clicked(&mut self, session: &str, now: Instant) -> Option<isize> {
         self.demo = None;
         self.looking = None;
         let window = self.terminals.get(session).and_then(|t| t.window);
         let window = window.filter(|window| self.desktop.alive(*window));
+        let snoozed = self.state.snoozed(session);
         match window {
-            Some(window) if self.state.alerting(session) => self.remember(window, now),
+            Some(window) if snoozed || self.state.alerting(session) => self.remember(window, now),
             Some(_) => {}
             // Only silenced: the user is not taken to where an answer could be given.
             None => self.pauses.list.retain(|p| p.session != session),
         }
-        if !self.muted() || window.is_some() {
+        let hidden = snoozed || self.muted();
+        if !hidden || window.is_some() {
             self.state.seen(session);
         }
         let terminal = self.terminals.get(session).filter(|_| window.is_some());
@@ -1219,6 +1221,18 @@ impl<D: Desktop> Engine<D> {
         self.pauses.list.retain(|p| p.session != session);
     }
 
+    /// The user puts the alert of that `cause` off for a while, and the video no longer stays paused for
+    /// it. Nothing happens if it is not up any more: the page may have drawn it before the answer. The
+    /// demo does not come back, so it only ends.
+    pub fn snooze(&mut self, session: &str, cause: u64, now: Instant) {
+        if session == DEMO_SESSION {
+            self.demo = self.demo.filter(|(_, alert)| *alert != cause);
+        } else if self.state.alerting(session) && self.state.cause(session) == cause {
+            self.state.snooze(session, now);
+            self.pauses.list.retain(|p| p.session != session);
+        }
+    }
+
     /// The summary was clicked, or the card is open, which tells more.
     pub fn summarized(&mut self) {
         self.summary.read();
@@ -1266,6 +1280,7 @@ impl<D: Desktop> Engine<D> {
         }
         self.drop_dead();
         self.state.settle(now);
+        self.state.remind(now);
         // The end of a process is noticed by its terminal.
         self.state.drop_silent(now, |session| self.terminals.contains_key(session));
         self.terminals.retain(|session, _| self.state.remembers(session));
@@ -1496,6 +1511,8 @@ enum Message {
     Brought(Goal, isize, u64, Brought),
     /// The bell of that session was clicked on the card.
     Bell(String),
+    /// The alert of that session with that cause was put off.
+    Snooze(String, u64),
     /// The summary was read.
     Summarized,
     /// The card asks what to show.
@@ -1651,6 +1668,13 @@ pub fn clicked(session: String, link: tauri::State<'_, Link>) {
 #[tauri::command]
 pub fn bell(session: String, link: tauri::State<'_, Link>) {
     let _ = link.engine.send(Message::Bell(session));
+}
+
+/// The alert on screen was put off for three minutes. `session` and `cause` are those of the view that
+/// shows it: nothing happens if that alert is not up any more.
+#[tauri::command]
+pub fn snooze(session: String, cause: u64, link: tauri::State<'_, Link>) {
+    let _ = link.engine.send(Message::Snooze(session, cause));
 }
 
 /// The summary was clicked, or the card is open.
@@ -1935,6 +1959,10 @@ fn run_engine(overlay: Overlay, tray: Tray, rx: Receiver<Message>, tx: Sender<Me
             Ok(Message::Brought(..)) => {}
             Ok(Message::Bell(session)) => {
                 engine.bell(&session, Instant::now());
+                due = Instant::now();
+            }
+            Ok(Message::Snooze(session, cause)) => {
+                engine.snooze(&session, cause, Instant::now());
                 due = Instant::now();
             }
             Ok(Message::Summarized) => {
@@ -6167,5 +6195,241 @@ mod tests {
         grip.set_card(card);
         grip.set_rect(None);
         assert!(!grip.catches(5, 5) && !grip.catches(5, 105));
+    }
+
+    /// Puts off the alert that is on screen, as the page does.
+    fn snooze(e: &mut Engine<Fake>, now: Instant) {
+        let View { session, cause, .. } = e.view.clone();
+        e.snooze(&session.unwrap(), cause, now);
+    }
+
+    #[test]
+    fn a_snooze_lets_the_video_go_on_and_comes_back_by_itself() {
+        let t = Instant::now();
+        let (mut e, _) = paused(1, t);
+        let mut start = t;
+        for _ in 0..2 {
+            let old = e.view.clone();
+            snooze(&mut e, start);
+            let tick = e.tick(start);
+            assert_eq!(tick.video, [Action::ResumeVideo]);
+            assert!(!tick.raise && calm(&tick) && tick.payload.is_some());
+            // Only time passes.
+            for quarter in 1..720 {
+                let tick = e.tick(start + ms(quarter * 250));
+                assert!(tick.video.is_empty() && !tick.raise && calm(&tick), "{quarter}");
+            }
+            start += 3 * MINUTE;
+            let tick = e.tick(start);
+            let view = tick.payload.unwrap().view;
+            assert!(tick.raise && view.alert != old.alert && view.cause == old.cause);
+            assert_eq!((view.stage, view.text), (Stage::Bubble, old.text));
+            assert_eq!(video(&mut e, start, 29), []);
+            assert_eq!(video(&mut e, start, 30), [Action::PauseVideo]);
+            start += ms(30_000);
+        }
+    }
+
+    #[test]
+    fn a_late_request_to_snooze_does_nothing() {
+        let t = Instant::now();
+        let (mut e, _) = paused(1, t);
+        let old = e.view.cause;
+        // Answered since the page drew it.
+        e.event(event("a", answer()), Some(1), t);
+        e.snooze("a", old, t);
+        assert_eq!(video(&mut e, t, 0), [Action::ResumeVideo]);
+        // Another one has taken its place.
+        e.event(event("a", waiting()), Some(1), t);
+        e.snooze("a", old, t);
+        e.snooze("nobody", 0, t);
+        assert_eq!(video(&mut e, t, 1), []);
+        assert_eq!(e.view.stage, Stage::Bubble);
+        // Seen already.
+        assert_eq!(e.clicked("a", t), Some(10));
+        e.snooze("a", e.state.cause("a"), t);
+        assert!(!e.state.snoozed("a"));
+    }
+
+    #[test]
+    fn a_snooze_leaves_the_other_sessions_alone() {
+        let t = Instant::now();
+        let (mut e, _) = paused(2, t);
+        snooze(&mut e, t);
+        // Shown at the stage it has, which does not pause yet.
+        assert_eq!(video(&mut e, t, 0), [Action::ResumeVideo]);
+        assert_eq!((e.view.session.as_deref(), e.view.stage), (Some("b"), Stage::Bubble));
+        assert!(!e.view.text.contains('+'));
+        assert_eq!(video(&mut e, t, 30), [Action::PauseVideo]);
+        // The video stays paused for what the other one has asked.
+        assert_eq!(video(&mut e, t, 200), []);
+        assert!(e.view.text.ends_with("(+1)"));
+        e.snooze("a", e.state.cause("a"), t + ms(200_000));
+        assert_eq!(video(&mut e, t, 200), []);
+        assert_eq!((e.view.session.as_deref(), e.view.stage), (Some("b"), Stage::Sulk));
+    }
+
+    #[test]
+    fn no_update_during_a_snooze() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[("a", 1, 10)], t);
+        e.event(event("a", DONE), Some(1), t);
+        e.tick(t);
+        snooze(&mut e, t);
+        for second in 0..180 {
+            e.tick(t + Duration::from_secs(second));
+            assert!(e.view.stage == Stage::Calm && !e.idle(), "{second}");
+        }
+        e.event(event("a", Kind::TurnStarted), Some(1), t + 3 * MINUTE);
+        e.tick(t + 3 * MINUTE);
+        assert!(e.idle());
+    }
+
+    #[test]
+    fn the_app_stays_until_a_snoozed_end_was_told() {
+        let t = Instant::now();
+        let (mut e, fake) = engine(&[("a", 1, 10)], t);
+        e.event(event("a", DONE), Some(1), t);
+        e.tick(t);
+        snooze(&mut e, t);
+        fake.lives.borrow_mut().insert(1, Life::Gone);
+        for second in 0..180 {
+            let now = t + Duration::from_secs(second);
+            e.tick(now);
+            assert!(!e.deserted(now) && e.view.stage == Stage::Calm, "{second}");
+        }
+        let due = t + 3 * MINUTE;
+        e.tick(due);
+        assert_eq!((e.view.mood, e.view.stage), (Mood::Done, Stage::Bubble));
+        assert!(!e.deserted(due));
+        assert_eq!(e.clicked("a", due), Some(10));
+        e.tick(due);
+        assert!(!e.deserted(due) && e.deserted(due + DESERTED));
+    }
+
+    #[test]
+    fn going_to_the_window_of_a_snoozed_alert_counts_as_seen() {
+        let t = Instant::now();
+        // By itself, or by a click on the creature or the card, from which there is a way back.
+        for click in [false, true] {
+            let (mut e, fake) = paused(1, t);
+            snooze(&mut e, t);
+            e.tick(t);
+            if click {
+                assert_eq!(e.clicked("a", t), Some(10));
+            }
+            fake.front.set(10);
+            assert_eq!(video(&mut e, t, 1), []);
+            assert!(!e.state.snoozed("a") && e.state.news(t).is_empty());
+            assert_eq!(e.shortcut(t + ms(1000)), click.then_some(FILM));
+            fake.front.set(FILM);
+            e.tick(t + 4 * MINUTE);
+            assert_eq!(e.view.stage, Stage::Calm);
+        }
+        // A click that leads nowhere is not how a hidden alert is seen.
+        let (mut e, _) = engine(&[], t);
+        e.event(event("a", waiting()), None, t);
+        e.tick(t);
+        snooze(&mut e, t);
+        e.tick(t);
+        assert_eq!((e.clicked("a", t), e.shortcut(t)), (None, None));
+        e.tick(t + 3 * MINUTE);
+        assert_eq!(e.view.stage, Stage::Bubble);
+    }
+
+    #[test]
+    fn a_snooze_and_a_mute_wait_for_each_other() {
+        let t = Instant::now();
+        // The mute ends after the snooze, and with it, and before it.
+        for (mute, shown) in [(5, 5), (3, 3), (1, 3)] {
+            let (mut e, _) = engine(&[("a", 1, 10)], t);
+            e.ready();
+            e.tick(t);
+            snooze(&mut e, t);
+            e.mute(Some(mute * MINUTE), t);
+            for second in 0..shown * 60 {
+                let tick = e.tick(t + Duration::from_secs(second.into()));
+                assert!(!tick.raise && calm(&tick), "{mute} {second}");
+            }
+            let tick = e.tick(t + shown * MINUTE);
+            assert!(tick.raise && tick.payload.unwrap().view.stage == Stage::Bubble);
+        }
+    }
+
+    #[test]
+    fn a_lock_stops_the_snooze() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[("a", 1, 10)], t);
+        e.tick(t);
+        snooze(&mut e, t);
+        e.lock(true, t + MINUTE);
+        e.tick(t + 60 * MINUTE);
+        assert_eq!(e.view.stage, Stage::Calm);
+        e.lock(false, t + 60 * MINUTE);
+        e.tick(t + 62 * MINUTE - ms(1));
+        assert_eq!(e.view.stage, Stage::Calm);
+        e.tick(t + 62 * MINUTE);
+        assert_eq!(e.view.stage, Stage::Bubble);
+    }
+
+    #[test]
+    fn a_snoozed_end_is_the_same_finish_and_part_of_the_summary() {
+        let t = Instant::now() + PLENTY;
+        let (mut e, fake) = at_work(t);
+        told(&mut e, "a", Kind::TurnStarted, t);
+        told(&mut e, "a", DONE, t + ms(700_000));
+        let first = at(&mut e, &fake, t, 700, 700);
+        assert!(first.worked.is_some());
+        snooze(&mut e, t + ms(700_000));
+        assert_eq!(at(&mut e, &fake, t, 701, 701).worked, None);
+        // Back after a short lock: the balloon of the other alert tells of both.
+        told(&mut e, "b", waiting(), t + ms(702_000));
+        e.lock(true, t + ms(703_000));
+        e.lock(false, t + ms(713_000));
+        let now = at(&mut e, &fake, t, 714, 714);
+        assert_eq!(now.summary.as_deref(), Some("pb bekliyor, pa bitti"));
+        assert_eq!(now.view.text, "pb: Bash onayı bekliyor");
+        told(&mut e, "b", answer(), t + ms(715_000));
+        assert_eq!(at(&mut e, &fake, t, 889, 889).view.stage, Stage::Calm);
+        let again = at(&mut e, &fake, t, 890, 890);
+        assert_eq!((again.view.stage, again.worked), (Stage::Bubble, first.worked));
+    }
+
+    #[test]
+    fn no_greeting_while_there_is_a_snoozed_alert() {
+        let t = Instant::now() + PLENTY;
+        let (mut e, fake) = at_work(t);
+        told(&mut e, "a", DONE, t + ms(300_000));
+        at(&mut e, &fake, t, 300, 0);
+        snooze(&mut e, t + ms(300_000));
+        at(&mut e, &fake, t, 399, 0);
+        let now = at(&mut e, &fake, t, 400, 400);
+        assert_eq!((now.view.stage, now.summary, now.returns), (Stage::Calm, None, 0));
+    }
+
+    #[test]
+    fn the_demo_is_ended_by_a_snooze_and_by_a_snoozed_alert() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[("a", 1, 10)], t);
+        e.ready();
+        e.tick(t);
+        snooze(&mut e, t);
+        e.tick(t);
+        let old = {
+            e.demo(t);
+            e.tick(t).payload.unwrap().view
+        };
+        e.demo(t);
+        let new = e.tick(t).payload.unwrap().view;
+        e.snooze(DEMO_SESSION, old.cause, t);
+        assert!(e.demo.is_some());
+        e.snooze(DEMO_SESSION, new.cause, t);
+        assert!(calm(&e.tick(t)) && e.demo.is_none());
+        // Nothing comes back but the real one.
+        e.demo(t + 3 * MINUTE - ms(1000));
+        assert_eq!(e.tick(t + 3 * MINUTE - ms(1000)).payload.unwrap().view.session.as_deref(), Some(DEMO_SESSION));
+        let view = e.tick(t + 3 * MINUTE).payload.unwrap().view;
+        assert_eq!((view.session.as_deref(), view.stage), (Some("a"), Stage::Bubble));
+        assert!(e.demo.is_none());
     }
 }

@@ -34,6 +34,7 @@ pub fn run() {
             app::cross,
             app::clicked,
             app::bell,
+            app::snooze,
             app::summarized,
             app::sessions,
             panel::ready,

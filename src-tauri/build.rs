@@ -6,6 +6,7 @@ fn main() {
         "cross",
         "clicked",
         "bell",
+        "snooze",
         "summarized",
         "sessions",
         "ready",

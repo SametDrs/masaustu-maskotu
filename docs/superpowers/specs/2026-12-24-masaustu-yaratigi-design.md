@@ -22,6 +22,7 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 - O pencereye dönmek "gördü" sayılır: dürtme kesilir. Maskotun duraklattığı video cevapla devam eder (bkz. "Videoya dönüş").
 - Öndeki pencere tam ekransa maskot çalışırken, boştayken ve uyarı görüldükten sonra gizlenir. Onay, soru, hata ya da bitiş uyarısı varsa görünür: alt kenardan yürüyerek girer, uyarı bitince aynı yoldan çıkar.
 - Maskota tıklamak dürtmeyi susturur ve oturumun penceresini öne getirir.
+- Uyarı 3 dakika ertelenebilir (0.8.0), bkz. "Daha az rahatsızlık".
 - Birden çok oturumda onay bekleyen öne geçer; balonda proje adı ve onay isteyen araç yazar: `sbypass: Bash onayı bekliyor (+1)`. `+1`, uyarısı görülmemiş diğer oturumların sayısıdır. Komut metni gösterilmez.
 - Onayda `!`, soruda `?` işareti çıkar.
 
@@ -46,7 +47,7 @@ Samet, Claude Code ya da Antigravity (agy) çalışırken video izleyip dalıyor
 - Auto modun reddettiği araç için `PostToolUse` gelmez; bitişi `PermissionDenied` ile duyulur (0.7.0, `async: true`). İletici hiçbir karar döndürmez, red nedenini ve komutu iletmez.
 - `PreToolUse` altındaki iki hook eşleyicisine bakılarak ayırt edilir. Araçlarınki `async` değilse ayarlar "Eksik ya da eski" der, **Yeniden kur** yerinde düzeltir.
 - Otomatik açılış (Samet'in kararı, 2026-12-25): Claude oturumu açılınca ya da sürdürülünce `SessionStart` command hook'u `--baslat` ile maskotu başlatır. Zaten açıksa yalnızca yeni oturumu bildirir.
-- Otomatik kapanış (Samet'in isteği, 2026-12-26): son Claude ya da agy süreci bitince uygulama yaklaşık 3 saniye sonra kapanır. Süreçlere bakılır, `SessionEnd` olayına değil: terminal kapatılınca o olay gelmeyebilir, `/clear` ise oturumu kapatmadan gönderir. Görülmemiş "bitti" uyarısı ve açık ayarlar penceresi kapanmayı bekletir. Elle açılan uygulama hiç oturum görmediyse açık kalır. Açılışta terminallerde çalışan oturumlar da sayılır.
+- Otomatik kapanış (Samet'in isteği, 2026-12-26): son Claude ya da agy süreci bitince uygulama yaklaşık 3 saniye sonra kapanır. Süreçlere bakılır, `SessionEnd` olayına değil: terminal kapatılınca o olay gelmeyebilir, `/clear` ise oturumu kapatmadan gönderir. Görülmemiş "bitti" uyarısı (ertelenmiş olsa da) ve açık ayarlar penceresi kapanmayı bekletir. Elle açılan uygulama hiç oturum görmediyse açık kalır. Açılışta terminallerde çalışan oturumlar da sayılır.
 - `Stop` geldiğinde `background_tasks` doluysa "bitti" denmez.
 - Mevcut hook'lar korunur; `settings.json` değişmeden önce yedeklenir ve Samet'in onayı alınır.
 - Video duraklatma: Windows medya oturumu API'si.
@@ -161,6 +162,14 @@ Sonraki sürüm, 2. faz. Ayrıntılar Claude'un önerisi, elle denemede kesinle�
 
 - Susturma: tepsi menüsünde **5 dakika sustur** ve **30 dakika sustur**. Bu sürede balon, ortaya gelme, ses ve video durdurma yoktur; süre bitince kendiliğinden açılır, istenirse menüden erken bitirilir. Bitince hâlâ görülmemiş uyarılar balondan başlar. Uygulama yeniden açılırsa susturma sürmez.
 - Oturuma özel susturma (0.6.0): oturum kartındaki zille, bkz. "Oturum kartı". Tepsideki susturma ondan bağımsızdır.
+- Erteleme (0.8.0): **3 dk sonra hatırlat** bir oturumun uyarısını 3 dakika gizler, sonra balondan başlatır. Sabır ayarı bu süreyi değiştirmez. İstendiği kadar ertelenebilir.
+  - Maskot yerine döner, o oturum için durdurduğu video devam eder. Öbür oturumların uyarısı normal sürer; ertelenen uyarı `+1` sayısına girmez.
+  - Cevap, yeni istem, yeni uyarı ya da oturumun bitmesi ertelemeyi siler. Oturumun penceresine gitmek yine "gördü" sayılır. Zili değiştirmek ertelemeyi silmez.
+  - Yalnızca açık ve görülmemiş uyarı ertelenir. Uyarı o sırada cevaplandıysa ya da yerine yenisi geldiyse hiçbir şey olmaz. Deneme uyarısı ertelenmez, biter.
+  - Ertelenen uyarı "yok" sayılmaz: güncelleme kurulmaz, son oturum bitse de uygulama kapanmaz, süreci kapanan oturumun "bitti" haberi süresi gelince söylenir.
+  - Ekran kilitliyken süre durur. Susturma varken dolarsa uyarı susturma bitince görünür.
+  - Önceden balonda bekletilen uyarı erteleme bitince yeniden bekletilmez, aynı bitiş için konfeti yeniden çıkmaz.
+  - Yalnızca bellektedir, diske yazılmaz.
 - 30 saniyeden kısa süren işte "bitti" yalnızca balondur, ortaya gelmez. Süre bilinmiyorsa uzun sayılır. Sabır ayarı bu 30 saniyeyi değiştirmez.
 - Hareket alanı: ayarlarda çalışma alanının genişliğine göre başlangıç ve bitiş yüzdesi. Varsayılan %0-%100 değildir: ayar yapılmadıysa eski kısa gezinti sürer. Elle bırakılan yer serbesttir, kendi yürüyüşü aralıkta kalır. Uyarıda ortaya gelme aralıktan etkilenmez.
 
@@ -224,7 +233,7 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
 - `Ctrl+Alt+Y` ya da maskota tıklama uyarıdan oturumun penceresine götürürken o an öndeki pencere hatırlanır. Uyarı yokken kısayola yeniden basılınca o pencere öne gelir ve unutulur.
 - Pencere kapandıysa, yerine başka bir pencere geldiyse ya da 10 dakika geçtiyse hiçbir şey olmaz.
 - Maskotun durdurduğu video, oturumun penceresine geçince değil, cevap verilince devam eder: cevap, o oturumun beklemeyi bitiren olayıdır. Olay gelmezse hatırlanan pencereye dönülünce devam eder. Hatırlanan pencere yoksa (terminale tıklamadan gidildiyse) oturumun penceresinden ayrılıp başka bir pencerede 2 saniye kalmak dönüş sayılır.
-- Uyarı yalnızca susturulduysa (pencere bulunamadıysa) video hemen devam eder.
+- Uyarı yalnızca susturulduysa (pencere bulunamadıysa) ya da ertelendiyse video hemen devam eder.
 - Oturum biterse, uygulama kapanırsa ya da video durduktan sonra 10 dakika geçerse video bırakılır; yalnızca uygulamanın durdurduğu ve kullanıcının dokunmadığı video oynatılır.
 
 ## Bağlantı sağlığı
@@ -276,7 +285,7 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
   - Yalnızca balon: o oturumun uyarısı balonda kalır. Maskot ortaya yürümez, ses çıkmaz, video durmaz, sinirlenmez.
   - Sessiz: uyarı çıkmaz, `+1` sayısına girmez, durumu yine izlenir. Cevap bekliyorsa kartta yine cevap bekleyenlerle en üsttedir; satırı kırmızı zeminlidir, zilinin üstü çizilidir.
   - Yalnızca o oturumu etkiler. Zili açık oturumların uyarısı, daha yeni ya da kısa bir iş olsa da, yalnızca balondakinden önce gösterilir.
-  - Uyarı sürerken değişirse hemen geçerli olur; maskotun o oturum için durdurduğu video devam eder. Yeniden "hepsi" olunca görülmemiş uyarı balondan başlar, görülmüş olan geri gelmez.
+  - Uyarı sürerken değişirse hemen geçerli olur; maskotun o oturum için durdurduğu video devam eder. Yeniden "hepsi" olunca görülmemiş uyarı balondan başlar, görülmüş olan geri gelmez, ertelenen süresini bekler.
   - Seçim yalnızca bellektedir, oturum bitince ya da süreci kapanınca silinir. 30 dakika sessizlikten sonra unutulan agy oturumu yeniden olay gönderirse seçimi geri gelir. Süreci kapanan sessiz oturumun bitişi ayrıca haber verilmez.
 
 ## Sen yokken
@@ -289,7 +298,7 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
 - 15 saniye görünür, sonra uyarının kendi yazısı döner. Haberi geçen oturum özetten düşer; ikiden az haber kalınca ya da yeni bir uyarı gelince özet hemen biter.
 - Aynı haberler bir kez özetlenir. En az 2 saniye göründüyse, tıklandıysa ya da kart açıldıysa söylenmiş sayılır. Araya yeni bir haber girerse sonraki dönüşte hepsi yeniden özetlenir.
 - Tıklayınca oturum kartı açılır; maskot ortadaysa kart kapanana kadar orada durur. Zil değişince ya da kart açılırken zaten var olan bir uyarı öne geçince veya ilerleyince kart açık kalır; sonradan gelen yeni bir uyarı maskotu ortaya çağırırsa kapanır. Fare o sırada maskottan ayrılmışsa kart kendiliğinden kapanır, maskot yoluna devam eder. Pencere öne gelmez, hiçbir oturum görülmüş sayılmaz. `Ctrl+Alt+Y` özete değil, alttaki uyarıya uyar.
-- Sessiz oturumlar özete girmez, yalnızca balonda olanlar girer.
+- Sessiz oturumlar özete girmez, yalnızca balonda olanlar girer. Ertelenen uyarı da girer; ama özet başka bir uyarının balonunda görünür, ekranda uyarı yoksa çıkmaz.
 - Susturulmuşken özet çıkmaz; çıkmışken susturulur ya da kilitlenirse biter. Susturma sırasındaki dönüş sonradan özetlenmez. Mikrofon kullanılırken yalnızca yazı olduğu için çıkar.
 - Deneme ve tanışma balonu uyarı varken olmadığından özetle çakışmaz. Kart açıksa özet yerine kart kalır. Maskot elde ya da havadayken yalnızca yazı değişir.
 - Yalnızca proje adı, durum ve süre kullanılır; hiçbir şey diske ya da günlüğe yazılmaz.
@@ -299,7 +308,7 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
 
 - Uygulama her açılışta GitHub'daki son sürüme bakar. Yeni sürüm varsa arka planda indirir, sakin bir anda sessizce kurar, sonra yeniden açılır. İnternet yoksa ya da bir hata olursa sessiz geçer.
 - Şunlardan biri varken kurmaz, bekler:
-  - ekranda ya da gelmek üzere olan bir uyarı
+  - ekranda, ertelenmiş ya da gelmek üzere olan bir uyarı
   - susturma (süresi yeniden açılışta kaybolurdu)
   - zili "hepsi"nde olmayan bir oturum (seçim yeniden açılışta kaybolurdu)
   - deneme

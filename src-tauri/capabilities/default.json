@@ -9,6 +9,7 @@
     "allow-cross",
     "allow-clicked",
     "allow-bell",
+    "allow-snooze",
     "allow-summarized",
     "allow-sessions",
     "allow-ready",

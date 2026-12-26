@@ -101,9 +101,9 @@ describe("shake", () => {
   });
 });
 
-test("wakes_between_2_and_5_minutes", () => {
-  expect(wakeAfter(0)).toBe(2 * MINUTE);
-  expect(wakeAfter(0.5)).toBe(3.5 * MINUTE);
-  expect(wakeAfter(0.999999)).toBeLessThan(5 * MINUTE);
-  expect(wakeAfter(0.999999)).toBeGreaterThan(4.9 * MINUTE);
+test("wakes_between_1_and_3_minutes", () => {
+  expect(wakeAfter(0)).toBe(1 * MINUTE);
+  expect(wakeAfter(0.5)).toBe(2 * MINUTE);
+  expect(wakeAfter(0.999999)).toBeLessThan(3 * MINUTE);
+  expect(wakeAfter(0.999999)).toBeGreaterThan(2.9 * MINUTE);
 });

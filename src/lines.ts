@@ -101,6 +101,6 @@ export class Shake {
 const MINUTE = 60_000;
 
 /** How long it sleeps until it wakes for a moment, for a `random` from 0 to 1. */
-export const wakeAfter = (random: number) => (2 + random * 3) * MINUTE;
+export const wakeAfter = (random: number) => (1 + random * 2) * MINUTE;
 /** And how long it is awake then. */
 export const AWAKE_FOR = 4000;

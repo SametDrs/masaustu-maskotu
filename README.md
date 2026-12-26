@@ -26,7 +26,7 @@ Claude Code (deneysel olarak Antigravity de) onay ya da cevap beklediğinde veya
 - Çalışan her alt ajan için arkasında küçük bir yavru yürür, iş bitince zıplayıp kaybolur.
 - Uyarı yokken art arda tıklarsan canı yanar, sürdürürsen kaçar. 4 saniye dokunmazsan sakinleşir.
 - Hızla savurup bırakırsan uçar, yan ekrana da geçebilir; bkz. [Sürükleme ve fırlatma](#sürükleme-ve-fırlatma).
-- Arada konuşur: uyurken 2-5 dakikada bir uyanır; vurulunca, sallanınca ve fırlatılınca da bir şey söyler. Susturulmuşken ya da uyarı varken konuşmaz.
+- Arada konuşur: uyurken 1-3 dakikada bir uyanır; vurulunca, sallanınca ve fırlatılınca da bir şey söyler. Susturulmuşken ya da uyarı varken konuşmaz.
 - Fareyi tıklamadan üstünde birkaç kez gezdirirsen gözlerini kapatır, kalp çıkar; canı yanmışsa yatışır.
 - Fareyi üstünde yarım saniye kıpırdatmadan tutarsan [oturum kartı](#oturum-kartı) açılır.
 

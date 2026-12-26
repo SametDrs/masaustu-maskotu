@@ -11,6 +11,11 @@ const QUESTION_TOOL: &str = "AskUserQuestion";
 const TOOL_CHARS: usize = 40;
 /// A subagent this old is taken to be gone: an interrupted one may never report its end.
 const HELPER_LIFE: Duration = Duration::from_secs(2 * 60 * 60);
+/// A turn that is silent for this long no longer keeps an update waiting: its end may have been lost.
+/// Long, as nothing is heard while a single tool runs.
+const WORK_LIFE: Duration = Duration::from_secs(2 * 60 * 60);
+/// More than this between two ticks means that the computer was asleep.
+const ASLEEP: Duration = Duration::from_secs(60);
 /// A turn of agy that is silent for this long is taken to be over: not every end is reported.
 const SILENCE: Duration = Duration::from_secs(30 * 60);
 /// An approval that agy's status line reports this soon after the answer or the end of a turn may be
@@ -233,6 +238,9 @@ struct Session {
     /// Its number in every folder it has been in, all kept until it ends.
     numbers: HashMap<Folder, u32>,
     phase: Phase,
+    /// The last sign of life, of its subagents too. Time that the computer slept does not count, time
+    /// that it was locked does: the work goes on then.
+    heard: Instant,
     /// When the current alert started.
     since: Instant,
     linger: Linger,
@@ -331,6 +339,7 @@ impl Session {
             self.tools.clear();
         }
         self.phase = phase;
+        self.heard = now;
         self.news = alert;
         self.alert_anew(now, alert);
     }
@@ -410,6 +419,8 @@ pub struct State {
     pub patience: Patience,
     /// Since when stage times stand still.
     frozen: Option<Instant>,
+    /// The last tick.
+    ticked: Option<Instant>,
     /// The bells of sessions that `drop_silent` has forgotten, for when they are heard of again.
     /// Never of a session we know, and none that is on "all".
     bells: HashMap<String, Bell>,
@@ -424,6 +435,12 @@ impl State {
         if e.kind == Kind::Closed {
             self.remove(&e.session);
             return;
+        }
+        // The status line repeats itself even if nothing goes on. What it changes counts: see `enter`.
+        if !matches!(e.kind, Kind::Approval { .. }) {
+            if let Some(session) = self.sessions.get_mut(&e.session) {
+                session.heard = now;
+            }
         }
         // Never creates a session. The first prompt of one tells its title too.
         if e.kind == Kind::Opened {
@@ -468,6 +485,7 @@ impl State {
             title: String::new(),
             numbers: HashMap::new(),
             phase: Phase::Idle,
+            heard: now,
             since: now,
             linger: Linger::NotYet,
             from: now,
@@ -866,6 +884,26 @@ impl State {
         let coming = |s: &Session| s.approval.0 && matches!(s.phase, Phase::Working);
         self.bells.is_empty()
             && !self.sessions.values().any(|s| s.unseen() || coming(s) || s.bell != Bell::All)
+    }
+
+    /// Tells the time, for `at_work`. Call it often.
+    pub fn tick(&mut self, now: Instant) {
+        let Some(last) = self.ticked.replace(now) else { return };
+        if now.saturating_duration_since(last) > ASLEEP {
+            for session in self.sessions.values_mut() {
+                session.heard += now.saturating_duration_since(session.heard.max(last));
+            }
+        }
+    }
+
+    /// Whether a turn goes on or a subagent runs, as of the last tick: right after a sleep, what was at
+    /// work before still is. A turn that waits counts even if the user has seen that, as nothing is
+    /// heard between the approval of a tool and its end.
+    pub fn at_work(&self) -> bool {
+        let lives = |s: &Session| {
+            self.ticked.is_none_or(|now| now.saturating_duration_since(s.heard) < WORK_LIFE)
+        };
+        self.sessions.values().any(|s| (s.phase.open() || !s.helpers.is_empty()) && lives(s))
     }
 
     /// Running subagents over all sessions.
@@ -2301,6 +2339,172 @@ mod tests {
         assert_eq!(s.helpers(t + secs(7200)), 2);
         assert_eq!(s.helpers(t + secs(7201)), 1);
         assert_eq!(s.helpers(t + secs(10801)), 0);
+    }
+
+    /// Ticks every minute from `from` to `to`, in minutes after `t`, and says whether it is at work then.
+    fn works(s: &mut State, t: Instant, from: u64, to: u64) -> bool {
+        for minute in from..=to {
+            s.tick(t + secs(60 * minute));
+        }
+        s.at_work()
+    }
+
+    #[test]
+    fn a_turn_is_at_work_until_it_ends() {
+        let t = Instant::now();
+        let mut s = State::new();
+        assert!(!s.at_work());
+        // Neither starts a turn.
+        s.apply(event("a", Kind::Opened), t);
+        s.apply(event("a", starts("Bash", "0")), t);
+        assert!(!s.at_work());
+        for end in [done(), Kind::Failed, Kind::Interrupted, Kind::Closed] {
+            for start in [Kind::Working, Kind::TurnStarted, waiting("Bash", json!(1)), started("1")] {
+                s.apply(event("a", start.clone()), t);
+                assert!(s.at_work(), "{start:?}");
+                s.tick(t);
+                s.seen("a");
+                assert!(s.at_work(), "{start:?}");
+                s.apply(event("a", end.clone()), t);
+                assert!(!s.at_work(), "{start:?} {end:?}");
+            }
+        }
+        // Work in the background goes on after the stop.
+        s.apply(event("a", Kind::Working), t);
+        s.apply(event("a", Kind::Done { background: true }), t);
+        assert!(s.at_work());
+        // One session is enough.
+        s.apply(event("b", done()), t);
+        assert!(s.at_work());
+        s.remove("a");
+        assert!(!s.at_work());
+    }
+
+    #[test]
+    fn a_turn_silent_for_two_hours_is_not_at_work_but_still_listed() {
+        let t = Instant::now();
+        let background = Kind::Done { background: true };
+        for kind in [Kind::Working, background, waiting("Bash", json!(1))] {
+            let mut s = State::new();
+            s.apply(event("a", kind.clone()), t);
+            s.seen("a");
+            assert!(works(&mut s, t, 0, 119), "{kind:?}");
+            s.tick(t + secs(7200) - ms(1));
+            assert!(s.at_work(), "{kind:?}");
+            let before = s.list(t)[0].status;
+            assert!(!works(&mut s, t, 120, 120), "{kind:?}");
+            assert_eq!(s.list(t + secs(7200))[0].status, before);
+            // It was only a long tool after all.
+            s.apply(event("a", tool_done("Bash", json!(1))), t + secs(7300));
+            assert!(s.at_work(), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn every_event_of_a_turn_is_a_sign_of_life() {
+        let t = Instant::now();
+        let read = Kind::ToolDone { tool: "Read".into(), input: json!({}), id: None, helper: true };
+        let denied = Kind::Tool { tool: "Bash".into(), id: None, running: false };
+        for kind in [
+            Kind::Working, Kind::TurnStarted, waiting("Bash", json!(1)), waiting("Bash", json!(2)),
+            tool_done("Bash", json!(1)), tool_done("Bash", json!(3)), read, denied, starts("Bash", "1"),
+            started("1"), stopped("1"), Kind::Done { background: true }, Kind::Opened,
+        ] {
+            for before in [Kind::Working, waiting("Bash", json!(1))] {
+                for agent in [Agent::Claude, Agent::Agy] {
+                    let event = |kind: &Kind| Event { agent, ..event("a", kind.clone()) };
+                    let mut s = State::new();
+                    s.apply(event(&before), t);
+                    assert!(works(&mut s, t, 0, 100));
+                    s.apply(event(&kind), t + secs(6000));
+                    assert!(works(&mut s, t, 100, 219), "{before:?} {kind:?}");
+                    assert!(!works(&mut s, t, 220, 220), "{before:?} {kind:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_late_event_does_not_bring_an_ended_turn_back() {
+        let t = Instant::now();
+        let read = Kind::ToolDone { tool: "Read".into(), input: json!({}), id: None, helper: true };
+        for end in [done(), Kind::Failed, Kind::Interrupted] {
+            let mut s = State::new();
+            s.apply(event("a", Kind::Working), t);
+            s.apply(event("a", started("1")), t);
+            s.apply(event("a", end.clone()), t);
+            for late in [starts("Bash", "1"), ends("Bash", "1"), read.clone(), stopped("1"), Kind::Opened] {
+                s.apply(event("a", late.clone()), t + secs(1));
+                assert!(!s.at_work(), "{end:?} {late:?}");
+            }
+        }
+        let mut s = State::new();
+        s.apply(event("a", Kind::Working), t);
+        s.apply(event("a", Kind::Closed), t);
+        s.apply(event("a", starts("Bash", "1")), t);
+        assert!(!s.at_work());
+    }
+
+    #[test]
+    fn a_subagent_is_at_work_after_the_turn_for_two_hours() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(event("a", done()), t);
+        s.seen("a");
+        s.apply(event("a", started("1")), t);
+        assert!(works(&mut s, t, 0, 119));
+        assert!(!works(&mut s, t, 120, 120));
+        s.apply(event("a", started("2")), t + secs(7200));
+        assert!(s.at_work());
+        s.apply(event("a", stopped("2")), t + secs(7200));
+        s.apply(event("a", stopped("1")), t + secs(7200));
+        assert!(!s.at_work());
+    }
+
+    #[test]
+    fn the_status_line_is_a_sign_of_life_only_when_it_changes_something() {
+        let t = Instant::now();
+        let mut s = State::new();
+        let line = |pending, at| {
+            Event { agent: Agent::Agy, ..event("a", Kind::Approval { pending, idle: false, at }) }
+        };
+        s.apply(line(true, 1), t);
+        for minute in 0..120 {
+            s.apply(line(true, 2 + minute), t + secs(60 * minute));
+            assert!(works(&mut s, t, minute, minute), "{minute}");
+        }
+        assert!(!works(&mut s, t, 120, 120));
+        // The approval was given.
+        s.apply(line(false, 200), t + secs(7200));
+        assert!(works(&mut s, t, 120, 239));
+        assert!(!works(&mut s, t, 240, 240));
+    }
+
+    #[test]
+    fn a_sleep_does_not_count_but_a_lock_does() {
+        let t = Instant::now();
+        let mut s = State::new();
+        s.apply(event("a", Kind::Working), t);
+        assert!(works(&mut s, t, 0, 60));
+        // Ten hours. Asked before the first tick after it, too.
+        assert!(s.at_work());
+        assert!(works(&mut s, t, 660, 718));
+        assert!(works(&mut s, t, 719, 719));
+        assert!(!works(&mut s, t, 720, 720));
+        // Asleep once more: what was over stays so, and what came right after it has its full time.
+        s.apply(event("b", Kind::Working), t + secs(60 * 1000) - ms(500));
+        s.remove("a");
+        assert!(works(&mut s, t, 1000, 1119));
+        assert!(!works(&mut s, t, 1120, 1120));
+
+        // The work goes on behind the lock, so it blocks for as long as ever.
+        let mut s = State::new();
+        s.apply(event("a", Kind::Working), t);
+        s.freeze(true, t + secs(60));
+        assert!(works(&mut s, t, 0, 119));
+        assert!(!works(&mut s, t, 120, 200));
+        s.freeze(false, t + secs(200 * 60));
+        assert!(!works(&mut s, t, 201, 201));
     }
 
     #[test]

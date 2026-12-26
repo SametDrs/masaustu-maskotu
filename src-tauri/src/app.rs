@@ -632,11 +632,13 @@ impl<D: Desktop> Engine<D> {
         now.saturating_duration_since(*self.deserted.get_or_insert(now)) >= DESERTED
     }
 
-    /// Whether the app can go and come back without spoiling anything: no alert is up or coming, not
-    /// even one held back by the mute or snoozed, which would not survive that. Nor is the first hint
-    /// up, the creature held, the demo running, the video paused, or the app about to end anyway.
+    /// Whether the app can go and come back without spoiling anything: no session is at work, and no
+    /// alert is up or coming, not even one held back by the mute or snoozed, which would not survive
+    /// that. Nor is the first hint up, the creature held, the demo running, the video paused, or the app
+    /// about to end anyway.
     pub fn idle(&self) -> bool {
         self.state.quiet()
+            && !self.state.at_work()
             && self.view.stage == Stage::Calm
             && self.demo.is_none()
             && !self.meeting.up()
@@ -1315,6 +1317,7 @@ impl<D: Desktop> Engine<D> {
             self.mute(Mute::End, now);
         }
         self.drop_dead();
+        self.state.tick(now);
         self.state.settle(now);
         self.state.remind(now);
         // The end of a process is noticed by its terminal.
@@ -2620,9 +2623,14 @@ mod tests {
         let t = Instant::now();
         let (mut e, fake) = engine(&[], t);
         assert!(e.idle());
-        // At work is fine.
+        // Not while at work, from the event on. Between two turns is fine.
         e.event(event("a", Kind::Working), Some(1), t);
+        assert!(!e.idle());
         found(&mut e, "a", Some(10));
+        e.tick(t);
+        assert!(!e.idle());
+        e.event(event("a", Kind::Interrupted), Some(1), t);
+        assert!(e.idle());
         e.tick(t);
         assert!(e.idle());
 
@@ -2632,6 +2640,7 @@ mod tests {
         e.tick(t);
         assert!(!e.idle());
         e.event(event("a", answer()), Some(1), t);
+        e.event(event("a", Kind::Interrupted), Some(1), t);
         assert!(!e.idle());
         e.tick(t);
         assert!(e.idle());
@@ -2649,6 +2658,56 @@ mod tests {
         fake.lives.borrow_mut().insert(1, Life::Gone);
         e.tick(t + ms(DEMO_END));
         assert!(!e.deserted(t + ms(DEMO_END)) && !e.idle());
+    }
+
+    #[test]
+    fn no_update_in_the_middle_of_work() {
+        let t = Instant::now();
+        // The end of the turn got lost.
+        let (mut e, _) = engine(&[], t);
+        e.event(event("a", Kind::Working), Some(1), t);
+        for minute in 0..120 {
+            e.tick(t + minute * MINUTE);
+            assert!(!e.idle(), "{minute}");
+        }
+        e.tick(t + 120 * MINUTE);
+        assert!(e.idle());
+        assert_eq!(e.list(t + 120 * MINUTE)[0].listed.status, crate::state::Status::Working);
+
+        // After a night of sleep it goes on, whoever asks first.
+        let (mut e, _) = engine(&[], t);
+        e.event(event("a", Kind::Working), Some(1), t);
+        e.tick(t + MINUTE);
+        let morning = t + 600 * MINUTE;
+        assert!(!e.idle());
+        e.tick(morning);
+        assert!(!e.idle());
+        // Between two turns, once the end was seen.
+        e.event(event("a", Kind::Done { background: false }), Some(1), morning);
+        e.tick(morning);
+        assert!(!e.idle());
+        e.clicked("a", morning);
+        e.tick(morning);
+        assert!(e.idle());
+        // A subagent, also without a turn.
+        e.event(event("a", started("1")), Some(1), morning);
+        assert!(!e.idle());
+        e.event(event("a", Kind::AgentStopped { id: "1".into() }), Some(1), morning);
+        assert!(e.idle());
+    }
+
+    #[test]
+    fn no_update_while_hidden_however_long() {
+        let t = Instant::now();
+        let (mut e, _) = engine(&[], t);
+        e.mute(Mute::Hide, t);
+        for minute in 0..600 {
+            e.tick(t + minute * MINUTE);
+            assert!(!e.idle(), "{minute}");
+        }
+        e.mute(Mute::End, t + 600 * MINUTE);
+        e.tick(t + 600 * MINUTE);
+        assert!(e.idle());
     }
 
     #[test]
@@ -2773,6 +2832,8 @@ mod tests {
         e.tick(late);
         assert!(e.state.quiet() && e.view.stage == Stage::Calm && !e.idle());
         e.event(event("a", answer()), Some(1), late);
+        e.event(event("a", Kind::Interrupted), Some(1), late);
+        assert!(!e.idle());
         assert_eq!(e.tick(late).video, [Action::ResumeVideo]);
         assert!(e.idle());
 
@@ -2792,13 +2853,15 @@ mod tests {
         e.event(line(true, 1), Some(1), t);
         e.event(agy(Kind::Working), Some(1), t + ms(100));
         e.tick(t + ms(100));
-        assert!(e.idle());
+        assert!(e.state.quiet());
         // So soon after the answer it is held back.
         e.event(line(true, 2), Some(1), t + ms(200));
         e.tick(t + ms(200));
-        assert!(e.view.stage == Stage::Calm && !e.idle());
+        assert!(e.view.stage == Stage::Calm && !e.state.quiet() && !e.idle());
         e.event(line(false, 3), Some(1), t + ms(300));
         e.tick(t + ms(300));
+        assert!(e.state.quiet());
+        e.event(agy(Kind::Interrupted), Some(1), t + ms(300));
         assert!(e.idle());
     }
 
@@ -6144,7 +6207,7 @@ mod tests {
     fn it_is_not_idle_while_a_bell_would_be_forgotten() {
         let t = Instant::now();
         let (mut e, _) = engine(&[], t);
-        e.event(event("a", Kind::Working), Some(1), t);
+        e.event(event("a", Kind::Interrupted), Some(1), t);
         e.tick(t);
         for idle in [false, false, true] {
             e.bell("a", t);
@@ -6562,6 +6625,7 @@ mod tests {
             assert!(e.view.stage == Stage::Calm && !e.idle(), "{second}");
         }
         e.event(event("a", Kind::TurnStarted), Some(1), t + 3 * MINUTE);
+        e.event(event("a", Kind::Interrupted), Some(1), t + 3 * MINUTE);
         e.tick(t + 3 * MINUTE);
         assert!(e.idle());
     }

@@ -349,6 +349,9 @@ Sonraki sürüm, 5. faz. Kısayol tuşu ve süreler Claude'un önerisi, elle den
 
 - Uygulama her açılışta GitHub'daki son sürüme bakar. Yeni sürüm varsa arka planda indirir, sakin bir anda sessizce kurar, sonra yeniden açılır. İnternet yoksa ya da bir hata olursa sessiz geçer.
 - Şunlardan biri varken kurmaz, bekler:
+  - süren bir tur ya da çalışan alt ajan (0.8.0). İki tur arasındaki boşluk yeterlidir. Cevap bekleyen tur görülmüş olsa da sürüyor sayılır: onaydan sonra araç bitene kadar haber gelmez. Stop'tan sonra arka planda süren iş de sayılır.
+    - Oturumdan 2 saat hiç olay gelmezse artık bekletmez: bitişi haber verilmemiş olabilir. Kartta görünmeyi sürdürür. Oturumun ve alt ajanlarının her olayı süreyi yeniden başlatır; agy'nin kendini yineleyen durum satırı yalnızca bir şey değiştirince başlatır.
+    - Ekran kilitliyken süre işler, çünkü iş de sürer. Bilgisayar uykudayken işlemez.
   - ekranda, ertelenmiş ya da gelmek üzere olan bir uyarı
   - susturma ya da **Ben açana kadar gizle** (yeniden açılışta kaybolurdu)
   - zili "hepsi"nde olmayan bir oturum (seçim yeniden açılışta kaybolurdu)

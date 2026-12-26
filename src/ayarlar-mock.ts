@@ -1,4 +1,4 @@
-import type { Api, Panel, Slot } from "./ayarlar-api";
+import type { Api, Change, Panel, Slot } from "./ayarlar-api";
 import { DEFAULTS, type Settings } from "./settings";
 
 /** Stands in for the app when the page is opened in a browser under `npm run dev`. */
@@ -14,8 +14,9 @@ export function mock(): Api {
   const agy = { hooks: false, approvals: false };
   let listener = (_: Settings) => {};
   const draft = new Map<Slot, string>();
-  const change = async (to: Partial<Settings>) => {
-    panel = { ...panel, settings: { ...panel.settings, ...to } };
+  const change = async (to: Change & Partial<Pick<Settings, "home">>) => {
+    const lines = { ...panel.settings.lines, ...to.lines };
+    panel = { ...panel, settings: { ...panel.settings, ...to, lines } };
     listener(panel.settings);
   };
   return {

@@ -7,7 +7,7 @@ use crate::hotkey::Hotkey;
 use crate::install::{self, Health, Hooks};
 use crate::mascot::{self, Added, Draft, Picture};
 use crate::server::Heard;
-use crate::settings::{screen_name, Home, Lines, Patience, Range, Settings, Store, HELPER_LIMITS};
+use crate::settings::{screen_name, Home, LinesChange, Patience, Range, Settings, Store, HELPER_LIMITS};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -74,7 +74,7 @@ pub struct Change {
     shortcut: Option<bool>,
     linger: Option<bool>,
     update: Option<bool>,
-    lines: Option<Lines>,
+    lines: Option<LinesChange>,
     /// The inner `None` turns the range off.
     #[serde(default, deserialize_with = "given")]
     range: Option<Option<Range>>,
@@ -239,7 +239,7 @@ pub fn change_settings(app: AppHandle, to: Change) -> Result<(), String> {
         settings.linger = to.linger.unwrap_or(settings.linger);
         settings.update = to.update.unwrap_or(settings.update);
         if let Some(lines) = to.lines {
-            settings.lines = lines.cleaned();
+            settings.lines = lines.apply(std::mem::take(&mut settings.lines));
         }
         settings.range = to.range.unwrap_or(settings.range);
         settings.mascot = to.mascot.or(settings.mascot.take());

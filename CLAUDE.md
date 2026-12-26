@@ -33,6 +33,8 @@ Paket yöneticisi npm'dir.
 
 Gizli anahtar ve parolası depoya, belgeye ya da çıktıya yazılmaz.
 
+Depo `masaustu-maskotu`; 0.6.0 ve öncesi güncellemeyi eski `masaustu-yaratigi` adresinden, GitHub yönlendirmesiyle alır. O adla yeni depo açma.
+
 ## Değişmez kurallar
 - `~/.claude/settings.json` ve `~/.gemini` ayarlarına kullanıcı onayı ve yedek olmadan dokunma. Mevcut hook'ları koru.
 - Sunucunun hook yanıtı her zaman `200` ve `{}` olur; iletici (`relay.rs`, Claude ve agy) hiçbir şey yazdırmaz ve `0` ile çıkar. İzin kararı asla dönme.

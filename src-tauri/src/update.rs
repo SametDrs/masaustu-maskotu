@@ -393,7 +393,7 @@ mod tests {
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         let updater = &config["plugins"]["updater"];
         assert_eq!(updater["endpoints"], serde_json::json!([
-            "https://github.com/SametDrs/masaustu-yaratigi/releases/latest/download/latest.json"
+            "https://github.com/SametDrs/masaustu-maskotu/releases/latest/download/latest.json"
         ]));
         assert_eq!(updater["requireSignedVersion"], true);
         assert_eq!(updater["windows"]["installMode"], "quiet");

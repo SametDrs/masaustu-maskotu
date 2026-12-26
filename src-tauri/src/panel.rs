@@ -385,7 +385,7 @@ pub fn open_releases() -> Result<(), String> {
             // The thread ends right after, and the page tells of a failure itself.
             fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
             lpVerb: w!("open"),
-            lpFile: w!("https://github.com/SametDrs/masaustu-yaratigi/releases"),
+            lpFile: w!("https://github.com/SametDrs/masaustu-maskotu/releases"),
             nShow: SW_SHOWNORMAL.0,
             ..Default::default()
         };

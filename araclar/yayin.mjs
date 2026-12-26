@@ -7,7 +7,7 @@ import { copyFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } fr
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const SITE = "https://github.com/SametDrs/masaustu-yaratigi/releases/download";
+const SITE = "https://github.com/SametDrs/masaustu-maskotu/releases/download";
 const ASSET = "masaustu-yaratigi-setup.exe";
 
 function read(path, what) {

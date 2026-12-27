@@ -2410,6 +2410,9 @@ pub fn start(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let screens = screen::screens();
     let home = home_screen(&screens, store.get().screen.as_deref()).ok_or("no primary monitor")?;
     front.place(home, false);
+    if !crate::floating::keep(overlay.hwnd()?) {
+        eprintln!("overlay: may freeze the video under it");
+    }
     overlay.set_ignore_cursor_events(true)?;
     let tray = tray(app)?;
 

@@ -128,3 +128,10 @@ Olay kanalı, maskot resimleri, arayüz ve güncelleme denetimleri sıkılaştı
 
 - Otomatik testler geçti: Rust 656, arayüz 281 (30 dosya); `npm run build` temiz.
 - Denenmeyenler: uçtan uca elle deneme henüz yapılmadı.
+
+## 0.8.1 sonrası: donan video (2026-12-27)
+İmleç maskotun üstündeyken ya da maskot tutulurken alttaki YouTube videosu donuyor ya da kararıyor, ses sürüyordu.
+
+- Samet kurulu 0.8.1'de donmayı yeniden gördü. Pencereyi araç penceresi yapan geliştirme derlemesinde (`floating.rs`) üstünde tutma, taşıyıp bırakma, ortada tutma ve tam ekran video soruldu; "sorunsuz çalıştı" dedi. Maddeler tek tek raporlanmadı.
+- Otomatik testler geçti: Rust 657, arayüz 281.
+- Boş pencereyle Edge'de yapılan taklit denemeleri sonuç vermedi; düzenek opak pencereyi de yakalamadı.

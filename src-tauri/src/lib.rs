@@ -4,6 +4,7 @@ pub mod app;
 pub mod capture;
 pub mod digest;
 pub mod event;
+pub mod floating;
 pub mod hotkey;
 pub mod install;
 pub mod launch;
